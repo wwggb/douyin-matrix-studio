@@ -1,0 +1,25 @@
+{
+  "name": "@douyin-matrix/server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/index.js",
+    "mcp:stdio": "tsx src/mcp-stdio.ts"
+  },
+  "dependencies": {
+    "@douyin-matrix/shared": "workspace:*",
+    "@hono/node-server": "^1.14.1",
+    "@modelcontextprotocol/sdk": "^1.12.1",
+    "hono": "^4.7.6",
+    "playwright-core": "^1.52.0",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "tsx": "^4.19.4",
+    "typescript": "^5.8.2"
+  }
+}

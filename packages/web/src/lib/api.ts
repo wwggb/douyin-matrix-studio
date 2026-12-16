@@ -1,0 +1,145 @@
+import type {
+  AccountRecord,
+  CreateAccountInput,
+  CreatePublishTaskInput,
+  McpAuditLog,
+  OverviewSummary,
+  PublishTaskRecord,
+  RealtimeEvent,
+} from '@douyin-matrix/shared';
+
+async function request<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
+    ...init,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || `请求失败 (${res.status})`);
+  }
+  return data as T;
+}
+
+export const api = {
+  getOverview: () => request<{ summary: OverviewSummary; accounts: AccountRecord[] }>('/api/overview'),
+  listEgoProfiles: () =>
+    request<{ profiles: Array<{ id: string; name: string; isDefault: boolean }> }>('/api/ego/profiles'),
+  createAccount: (input: CreateAccountInput) =>
+    request<{ account: AccountRecord }>('/api/accounts', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+  updateAccount: (id: string, patch: Partial<AccountRecord>) =>
+    request<{ account: AccountRecord }>(`/api/accounts/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+  deleteAccount: (id: string) =>
+    request<{ ok: boolean }>(`/api/accounts/${id}`, { method: 'DELETE' }),
+  listTrashAccounts: () => request<{ accounts: AccountRecord[] }>('/api/accounts/trash'),
+  restoreAccount: (id: string) =>
+    request<{ account: AccountRecord }>(`/api/accounts/${id}/restore`, { method: 'POST' }),
+  permanentDeleteAccount: (id: string) =>
+    request<{ ok: boolean }>(`/api/accounts/${id}/permanent`, { method: 'DELETE' }),
+  openSpace: (id: string) =>
+    request<{ account: AccountRecord }>(`/api/accounts/${id}/space/open`, { method: 'POST' }),
+  closeSpace: (id: string) =>
+    request<{ account: AccountRecord }>(`/api/accounts/${id}/space/close`, { method: 'POST' }),
+  startQrLogin: (id: string) =>
+    request<{
+      status: {
+        accountId: string;
+        state: 'loading' | 'ready' | 'scanned' | 'succeeded' | 'failed' | 'cancelled';
+        qrImageBase64: string | null;
+        message: string;
+        account?: AccountRecord | null;
+      };
+    }>(`/api/accounts/${id}/qr-login/start`, { method: 'POST' }),
+  getQrLoginStatus: (id: string) =>
+    request<{
+      status: {
+        accountId: string;
+        state: 'loading' | 'ready' | 'scanned' | 'succeeded' | 'failed' | 'cancelled';
+        qrImageBase64: string | null;
+        message: string;
+        account?: AccountRecord | null;
+      };
+    }>(`/api/accounts/${id}/qr-login/status`),
+  cancelQrLogin: (id: string) =>
+    request<{ ok: boolean }>(`/api/accounts/${id}/qr-login/cancel`, { method: 'POST' }),
+  syncAccount: (id: string) =>
+    request<{ ok: boolean; message: string }>(`/api/accounts/${id}/sync`, { method: 'POST' }),
+  syncAll: () => request<{ ok: boolean; message: string }>('/api/sync/all', { method: 'POST' }),
+  getAutoSyncSetting: () => request<{ intervalMinutes: number }>('/api/settings/auto-sync'),
+  setAutoSyncSetting: (intervalMinutes: number) =>
+    request<{ ok: boolean; intervalMinutes: number }>('/api/settings/auto-sync', {
+      method: 'POST',
+      body: JSON.stringify({ intervalMinutes }),
+    }),
+  importFromUpstream: (url?: string) =>
+    request<{ ok: boolean; importedAccounts: number; importedDailyPoints: number; source: string }>(
+      '/api/import/upstream',
+      { method: 'POST', body: JSON.stringify({ url }) }
+    ),
+  bindMcpSession: (id: string) =>
+    request<{ account: AccountRecord }>(`/api/accounts/${id}/mcp-session/bind`, { method: 'POST' }),
+  unbindMcpSession: (id: string) =>
+    request<{ account: AccountRecord }>(`/api/accounts/${id}/mcp-session/unbind`, { method: 'POST' }),
+  listTasks: (accountId?: string) =>
+    request<{ tasks: PublishTaskRecord[] }>(
+      accountId ? `/api/tasks?accountId=${encodeURIComponent(accountId)}` : '/api/tasks'
+    ),
+  createTask: (input: CreatePublishTaskInput & { executeNow?: boolean }) =>
+    request<{ task: PublishTaskRecord }>('/api/tasks', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+  uploadMedia: async (files: File[]) => {
+    const form = new FormData();
+    for (const file of files) {
+      form.append('files', file);
+    }
+    const res = await fetch('/api/media/upload', { method: 'POST', body: form });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `上传失败 (${res.status})`);
+    return data as {
+      files: Array<{ name: string; path: string; size: number; type: string }>;
+    };
+  },
+  runTask: (id: string) => request<{ ok: boolean }>(`/api/tasks/${id}/run`, { method: 'POST' }),
+  publishDraftNow: (id: string, headless?: boolean) =>
+    request<{ ok: boolean; task: PublishTaskRecord }>(`/api/tasks/${id}/publish-now`, {
+      method: 'POST',
+      body: JSON.stringify({ headless }),
+    }),
+  cancelTask: (id: string) =>
+    request<{ task: PublishTaskRecord }>(`/api/tasks/${id}/cancel`, { method: 'POST' }),
+  deleteTask: (id: string) =>
+    request<{ ok: boolean }>(`/api/tasks/${id}`, { method: 'DELETE' }),
+  listMcpLogs: () => request<{ logs: McpAuditLog[] }>('/api/mcp/logs'),
+  getMcpConfig: () =>
+    request<{
+      httpUrl: string;
+      stdioCommand: string;
+      stdioArgs: string[];
+      boundSessions: Array<{
+        accountId: string;
+        accountName: string;
+        sessionToken: string;
+        scopedUrl: string;
+      }>;
+    }>('/api/mcp/config'),
+};
+
+export function subscribeRealtime(onEvent: (event: RealtimeEvent) => void): () => void {
+  const es = new EventSource('/api/events');
+  es.onmessage = (e) => {
+    try {
+      const parsed = JSON.parse(e.data) as RealtimeEvent;
+      onEvent(parsed);
+    } catch {
+      // ignore malformed
+    }
+  };
+  return () => es.close();
+}

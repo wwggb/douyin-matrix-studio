@@ -1,0 +1,13 @@
+{
+  "name": "douyin-matrix-studio",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "pnpm --parallel --filter @douyin-matrix/server --filter @douyin-matrix/web dev",
+    "dev:server": "pnpm --filter @douyin-matrix/server dev",
+    "dev:web": "pnpm --filter @douyin-matrix/web dev",
+    "build": "pnpm --filter @douyin-matrix/shared build && pnpm --filter @douyin-matrix/server build && pnpm --filter @douyin-matrix/web build",
+    "mcp:stdio": "pnpm --filter @douyin-matrix/server mcp:stdio"
+  }
+}
