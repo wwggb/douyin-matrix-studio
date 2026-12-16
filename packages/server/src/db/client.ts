@@ -42,6 +42,8 @@ db.exec(`
     daily_follower_delta INTEGER NOT NULL DEFAULT 0,
     daily_views INTEGER NOT NULL DEFAULT 0,
     works_count INTEGER NOT NULL DEFAULT 0,
+    unread_comments INTEGER NOT NULL DEFAULT 0,
+    unread_messages INTEGER NOT NULL DEFAULT 0,
     last_synced_at TEXT,
     stats_date TEXT,
     mcp_session_token TEXT,
@@ -99,6 +101,23 @@ db.exec(`
     result_summary TEXT NOT NULL DEFAULT '',
     duration_ms INTEGER,
     created_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS interactions (
+    id TEXT PRIMARY KEY,
+    account_id TEXT NOT NULL,
+    account_name TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    author_name TEXT NOT NULL,
+    author_avatar TEXT,
+    content TEXT NOT NULL,
+    work_title TEXT,
+    time_label TEXT NOT NULL DEFAULT '',
+    is_unread INTEGER NOT NULL DEFAULT 1,
+    replied_text TEXT,
+    replied_at TEXT,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE
   );
 `);
 
@@ -320,6 +339,16 @@ try {
 }
 try {
   db.exec('ALTER TABLE accounts ADD COLUMN deleted_at TEXT;');
+} catch {
+  // column already exists
+}
+try {
+  db.exec('ALTER TABLE accounts ADD COLUMN unread_comments INTEGER NOT NULL DEFAULT 0;');
+} catch {
+  // column already exists
+}
+try {
+  db.exec('ALTER TABLE accounts ADD COLUMN unread_messages INTEGER NOT NULL DEFAULT 0;');
 } catch {
   // column already exists
 }

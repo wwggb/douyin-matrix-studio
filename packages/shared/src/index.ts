@@ -63,6 +63,8 @@ export interface AccountRecord {
   dailyFollowerDelta: number;
   dailyViews: number;
   worksCount: number;
+  unreadComments: number;
+  unreadMessages: number;
   lastSyncedAt: string | null;
   statsDate: string | null;
   mcpSessionToken: string | null;
@@ -146,6 +148,24 @@ export interface McpAuditLog {
   createdAt: string;
 }
 
+export type InteractionKind = 'comment' | 'message';
+
+export interface InteractionRecord {
+  id: string;
+  accountId: string;
+  accountName: string;
+  kind: InteractionKind;
+  authorName: string;
+  authorAvatar: string | null;
+  content: string;
+  workTitle: string | null;
+  timeLabel: string;
+  isUnread: boolean;
+  repliedText: string | null;
+  repliedAt: string | null;
+  createdAt: string;
+}
+
 export interface RealtimeEvent {
   type:
     | 'account.updated'
@@ -153,6 +173,7 @@ export interface RealtimeEvent {
     | 'account.mcp_activity'
     | 'sync.progress'
     | 'task.updated'
+    | 'interaction.updated'
     | 'mcp.log';
   accountId?: string;
   payload: Record<string, unknown>;

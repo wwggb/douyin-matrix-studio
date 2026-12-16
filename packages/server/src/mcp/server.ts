@@ -6,6 +6,7 @@ import {
   getAccountBySessionToken,
   getOverviewSummary,
   listAccounts,
+  listInteractions,
   listPublishTasks,
   recordMcpAuditLog,
   updateAccount,
@@ -285,6 +286,81 @@ export function createDouyinMcpServer(defaultSessionToken?: string): McpServer {
       return {
         content: [{ type: 'text', text: JSON.stringify(res, null, 2) }],
       };
+    }
+  );
+
+  server.tool(
+    'list_interactions',
+    '查询抖音账号收到的最新作品评论与私信消息（支持按账号、类型、未读筛选）',
+    {
+      accountId: z.string().optional(),
+      sessionToken: z.string().optional(),
+      kind: z.enum(['comment', 'message']).optional().describe('comment=评论, message=私信'),
+      unreadOnly: z.boolean().default(false),
+    },
+    async ({ accountId, sessionToken, kind, unreadOnly }) => {
+      const token = sessionToken || defaultSessionToken;
+      let resolvedId = accountId;
+      if (token) {
+        const bound = getAccountBySessionToken(token);
+        if (bound) resolvedId = bound.id;
+      }
+      const items = await runWithAudit(
+        'list_interactions',
+        resolvedId ?? null,
+        null,
+        `kind=${kind || 'all'} unreadOnly=${unreadOnly}`,
+        null,
+        async () => listInteractions({ accountId: resolvedId, kind, unreadOnly })
+      );
+      return { content: [{ type: 'text', text: JSON.stringify(items, null, 2) }] };
+    }
+  );
+
+  server.tool(
+    'sync_interactions',
+    '后台静默抓取指定抖音账号的最新作品评论与私信列表',
+    {
+      accountId: z.string().optional(),
+      sessionToken: z.string().optional(),
+    },
+    async ({ accountId, sessionToken }) => {
+      const acc = resolveTargetAccount(accountId, sessionToken || defaultSessionToken);
+      const count = await runWithAudit(
+        'sync_interactions',
+        acc.id,
+        acc.name,
+        `account=${acc.id}`,
+        'AI Agent 正在拉取评论与私信...',
+        async () => spaceManager.syncAccountInteractions(acc.id)
+      );
+      return { content: [{ type: 'text', text: JSON.stringify({ accountId: acc.id, syncedCount: count }) }] };
+    }
+  );
+
+  server.tool(
+    'reply_interaction',
+    '在指定账号的独立隔离空间内后台静默回复某条作品评论或私信',
+    {
+      interactionId: z.string().min(1).describe('来自 list_interactions 的互动消息 ID'),
+      replyText: z.string().min(1).max(300).describe('回复文案'),
+      sessionToken: z.string().optional(),
+      headless: z.boolean().default(true),
+    },
+    async ({ interactionId, replyText, sessionToken, headless }) => {
+      const items = listInteractions();
+      const target = items.find((i) => i.id === interactionId);
+      if (!target) throw new Error(`未找到互动消息: ${interactionId}`);
+      const acc = resolveTargetAccount(target.accountId, sessionToken || defaultSessionToken);
+      const summary = await runWithAudit(
+        'reply_interaction',
+        acc.id,
+        acc.name,
+        `kind=${target.kind} to="${target.authorName}"`,
+        `AI Agent 正在回复 ${target.authorName}...`,
+        async () => spaceManager.replyToInteraction(interactionId, replyText, headless)
+      );
+      return { content: [{ type: 'text', text: JSON.stringify({ ok: true, summary }) }] };
     }
   );
 

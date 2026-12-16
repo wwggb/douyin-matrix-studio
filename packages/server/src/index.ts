@@ -21,8 +21,10 @@ import {
   getOverviewSummary,
   listAccounts,
   listDeletedAccounts,
+  listInteractions,
   listMcpAuditLogs,
   listPublishTasks,
+  markInteractionRead,
   permanentDeleteAccount,
   restoreAccount,
   unbindAccountMcpSession,
@@ -30,6 +32,7 @@ import {
   updatePublishTask,
 } from './db/repo.js';
 import { spaceManager } from './browser/manager.js';
+import { DOUYIN_MAIN_HOME } from './browser/douyin-ops.js';
 import { listEgoProfiles } from './browser/ego-adapter.js';
 import { cancelQrLogin, getQrLoginStatus, startQrLogin } from './browser/qr-login.js';
 import { UPLOADS_DIR } from './db/client.js';
@@ -117,6 +120,16 @@ app.post('/api/accounts/:id/space/open', async (c) => {
   const id = c.req.param('id');
   try {
     const account = await spaceManager.openInteractiveSpace(id);
+    return c.json({ account });
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : String(err) }, 500);
+  }
+});
+
+app.post('/api/accounts/:id/space/open-douyin', async (c) => {
+  const id = c.req.param('id');
+  try {
+    const account = await spaceManager.openInteractiveSpace(id, DOUYIN_MAIN_HOME);
     return c.json({ account });
   } catch (err) {
     return c.json({ error: err instanceof Error ? err.message : String(err) }, 500);
@@ -356,6 +369,52 @@ app.delete('/api/tasks/:id', (c) => {
 
 app.get('/api/mcp/logs', (c) => {
   return c.json({ logs: listMcpAuditLogs(80) });
+});
+
+app.get('/api/interactions', (c) => {
+  const accountId = c.req.query('accountId') || undefined;
+  const kind = c.req.query('kind') as 'comment' | 'message' | undefined;
+  const unreadOnly = c.req.query('unreadOnly') === 'true';
+  return c.json({ interactions: listInteractions({ accountId, kind, unreadOnly }) });
+});
+
+app.post('/api/interactions/sync', async (c) => {
+  const body = await c.req.json().catch(() => ({}));
+  const targetId = body.accountId as string | undefined;
+  if (targetId) {
+    void spaceManager.syncAccountInteractions(targetId);
+    return c.json({ ok: true, message: '已开始拉取该账号的评论与私信' });
+  }
+  const connected = listAccounts().filter(
+    (a) => a.status === 'connected' && a.browserConfig.engine === 'playwright'
+  );
+  void (async () => {
+    for (const acc of connected) {
+      await spaceManager.syncAccountInteractions(acc.id).catch(() => {});
+    }
+  })();
+  return c.json({ ok: true, message: `已开始后台同步 ${connected.length} 个账号的评论与私信` });
+});
+
+app.post('/api/interactions/:id/read', (c) => {
+  const id = c.req.param('id');
+  const updated = markInteractionRead(id);
+  if (!updated) return c.json({ error: '消息不存在' }, 404);
+  eventBus.emitEvent('interaction.updated', { interaction: updated }, updated.accountId);
+  return c.json({ interaction: updated });
+});
+
+app.post('/api/interactions/:id/reply', async (c) => {
+  const id = c.req.param('id');
+  const body = await c.req.json().catch(() => ({}));
+  const replyText = String(body.replyText || '').trim();
+  if (!replyText) return c.json({ error: '请输入回复内容' }, 400);
+  try {
+    const summary = await spaceManager.replyToInteraction(id, replyText, body.headless ?? true);
+    return c.json({ ok: true, summary });
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : String(err) }, 500);
+  }
 });
 
 app.get('/api/mcp/config', (c) => {

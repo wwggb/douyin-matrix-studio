@@ -1,12 +1,25 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Page } from 'playwright-core';
-import type { PublishTaskRecord } from '@douyin-matrix/shared';
+import type { InteractionKind, InteractionRecord, PublishTaskRecord } from '@douyin-matrix/shared';
 import { SCREENSHOTS_DIR } from '../db/client.js';
 
 export const DOUYIN_CREATOR_HOME = 'https://creator.douyin.com/creator-micro/home';
 export const DOUYIN_CREATOR_UPLOAD = 'https://creator.douyin.com/creator-micro/content/upload';
 export const DOUYIN_CREATOR_IMAGE_UPLOAD = 'https://creator.douyin.com/creator-micro/content/upload?default-tab=3';
+export const DOUYIN_CREATOR_COMMENTS = 'https://creator.douyin.com/creator-micro/interactive/comment';
+export const DOUYIN_CREATOR_CHAT = 'https://creator.douyin.com/creator-micro/data/following/chat';
+export const DOUYIN_MAIN_HOME = 'https://www.douyin.com/';
+
+export interface ScrapedInteractionItem {
+  kind: InteractionKind;
+  authorName: string;
+  authorAvatar?: string | null;
+  content: string;
+  workTitle?: string | null;
+  timeLabel?: string;
+  isUnread?: boolean;
+}
 
 export interface ScrapedMetrics {
   loggedIn: boolean;
@@ -17,6 +30,9 @@ export interface ScrapedMetrics {
   dailyViews?: number;
   worksCount?: number;
   douyinId?: string;
+  unreadComments?: number;
+  unreadMessages?: number;
+  previewInteractions?: ScrapedInteractionItem[];
   message: string;
 }
 
@@ -170,12 +186,61 @@ export async function inspectCreatorSession(page: Page): Promise<ScrapedMetrics>
     };
   }
 
-  // 仅从「本人头部信息」与「数据概览」区块解析指标，绝不误抓下方热门榜单
-  const overviewStart = bodyText.search(/数据概览|核心数据|作品数据/);
+  // 仅从「本人头部信息」与「数据中心 / 数据概览」区块解析指标，绝不误抓下方热门榜单
+  const overviewStart = bodyText.search(/数据中心|数据概览|核心数据|作品数据/);
   const overviewSection =
     overviewStart >= 0
-      ? bodyText.slice(overviewStart, overviewStart + 600).split(/创作灵感|热点榜单|热门视频|创作学院|运营活动/)[0]
+      ? bodyText.slice(overviewStart, overviewStart + 900).split(/互动管理|创作灵感|热点榜单|热门视频|创作学院|运营活动/)[0]
       : bodyText.slice(0, 900);
+
+  // 解析右下角「互动管理」未读红点与最新预览
+  const interactStart = bodyText.search(/互动管理/);
+  const interactSection = interactStart >= 0 ? bodyText.slice(interactStart, interactStart + 800) : '';
+  const unreadCommentsMatch = interactSection.match(/作品评论\s*\+?(\d+)/);
+  const unreadMessagesMatch = interactSection.match(/私信消息\s*\+?(\d+)/);
+  const unreadComments = unreadCommentsMatch ? Number(unreadCommentsMatch[1]) : 0;
+  const unreadMessages = unreadMessagesMatch ? Number(unreadMessagesMatch[1]) : 0;
+
+  const previewInteractions: ScrapedInteractionItem[] = [];
+  if (interactSection) {
+    const commentBlock = interactSection.split(/私信消息/)[0] || '';
+    const commentLines = commentBlock
+      .split('\n')
+      .map((l) => l.trim())
+      .filter((l) => l && !/^互动管理$|^作品评论$|^\+?\d+$|^评论管理$/.test(l));
+    if (commentLines.length >= 1) {
+      const contentLine = commentLines[0];
+      const sourceLine = commentLines.find((l) => l.startsWith('来源')) || '';
+      const timeLine = commentLines.find((l) => /\d{2}-\d{2}\s+\d{2}:\d{2}/.test(l)) || '';
+      previewInteractions.push({
+        kind: 'comment',
+        authorName: sourceLine.replace(/^来源[:：\s]*/, '').slice(0, 28) || '作品评论',
+        content: contentLine,
+        timeLabel: timeLine,
+        isUnread: unreadComments > 0,
+      });
+    }
+
+    const dmSplit = interactSection.split(/私信消息/);
+    if (dmSplit[1]) {
+      const dmLines = dmSplit[1]
+        .split('\n')
+        .map((l) => l.trim())
+        .filter((l) => l && !/^\+?\d+$|^私信管理$/.test(l));
+      if (dmLines.length >= 1) {
+        const contentLine = dmLines[0];
+        const authorLine = dmLines[1] && !/\d{2}-\d{2}/.test(dmLines[1]) ? dmLines[1] : '私信联系人';
+        const timeLine = dmLines.find((l) => /\d{2}-\d{2}\s+\d{2}:\d{2}/.test(l)) || '';
+        previewInteractions.push({
+          kind: 'message',
+          authorName: authorLine.slice(0, 28),
+          content: contentLine,
+          timeLabel: timeLine,
+          isUnread: unreadMessages > 0,
+        });
+      }
+    }
+  }
 
   const matchIn = (text: string, labelPattern: string): number | undefined => {
     const afterRe = new RegExp(`(?:${labelPattern})\\s*[\\n:：]?\\s*([0-9.,]+\\s*[万wW亿]?)`);
@@ -209,12 +274,173 @@ export async function inspectCreatorSession(page: Page): Promise<ScrapedMetrics>
     nickname: intercepted.nickname || domNickname,
     avatarUrl: intercepted.avatarUrl || domData.avatarImg || undefined,
     douyinId: intercepted.douyinId || douyinIdMatch?.[1],
-    followers: intercepted.followers ?? matchIn(headerSection, '粉丝数|粉丝总量|粉丝'),
+    followers: intercepted.followers ?? matchIn(headerSection, '粉丝数|粉丝指数|粉丝总量|粉丝'),
     worksCount: intercepted.worksCount ?? matchIn(headerSection, '作品数|作品总量|作品'),
     dailyViews: matchIn(overviewSection, '作品播放|视频播放|播放量'),
     dailyFollowerDelta: matchIn(overviewSection, '净增粉丝|新增粉丝|涨粉'),
-    message: '创作者中心登录态有效，已同步本人最新网名、头像与数据概览。',
+    unreadComments,
+    unreadMessages,
+    previewInteractions,
+    message: '创作者中心登录态有效，已同步本人最新数据与互动红点。',
   };
+}
+
+/** 抓取创作者中心「评论管理」与「私信管理」详细列表 */
+export async function scrapeCreatorInteractions(page: Page): Promise<ScrapedInteractionItem[]> {
+  const results: ScrapedInteractionItem[] = [];
+
+  await page.route('**/*', (route) => {
+    const type = route.request().resourceType();
+    if (type === 'media' || type === 'font') return route.abort();
+    return route.continue();
+  });
+
+  try {
+    // 1. 抓取评论管理
+    await page.goto(DOUYIN_CREATOR_COMMENTS, { waitUntil: 'domcontentloaded', timeout: 25000 });
+    await page.waitForTimeout(2200);
+    const commentItems = await page
+      .evaluate(() => {
+        const items: Array<{ authorName: string; content: string; timeLabel: string; workTitle: string }> = [];
+        const rows = Array.from(
+          document.querySelectorAll('[class*="comment-item"], [class*="commentItem"], [class*="comment-card"], li')
+        );
+        for (const el of rows) {
+          const text = (el as HTMLElement).innerText?.trim() || '';
+          if (!text || text.length < 4 || text.length > 400) continue;
+          if (!text.includes('回复') && !/\d{2}-\d{2}|\d+分钟前|\d+小时前|刚刚|昨天/.test(text)) continue;
+          const lines = text
+            .split('\n')
+            .map((l) => l.trim())
+            .filter((l) => l && !/^(回复|删除|置顶|点赞|举报|\d+)$/.test(l));
+          if (lines.length >= 2) {
+            const timeLine = lines.find((l) => /\d{2}-\d{2}|分钟前|小时前|刚刚|昨天/.test(l)) || '';
+            const nonTime = lines.filter((l) => l !== timeLine);
+            items.push({
+              authorName: (nonTime[0] || '评论用户').slice(0, 32),
+              content: (nonTime[1] || nonTime[0] || '').slice(0, 220),
+              timeLabel: timeLine,
+              workTitle: (nonTime[2] || '').slice(0, 60),
+            });
+          }
+          if (items.length >= 18) break;
+        }
+        return items;
+      })
+      .catch(() => []);
+
+    for (const c of commentItems) {
+      results.push({
+        kind: 'comment',
+        authorName: c.authorName,
+        content: c.content,
+        workTitle: c.workTitle || null,
+        timeLabel: c.timeLabel,
+        isUnread: true,
+      });
+    }
+
+    // 2. 抓取私信管理
+    await page.goto(DOUYIN_CREATOR_CHAT, { waitUntil: 'domcontentloaded', timeout: 25000 });
+    await page.waitForTimeout(2200);
+    const dmItems = await page
+      .evaluate(() => {
+        const items: Array<{ authorName: string; content: string; timeLabel: string }> = [];
+        const rows = Array.from(
+          document.querySelectorAll('[class*="chat-item"], [class*="session-item"], [class*="conversation"], [role="listitem"], li')
+        );
+        for (const el of rows) {
+          const text = (el as HTMLElement).innerText?.trim() || '';
+          if (!text || text.length < 3 || text.length > 300) continue;
+          const lines = text
+            .split('\n')
+            .map((l) => l.trim())
+            .filter((l) => l && !/^\d+$/.test(l));
+          if (lines.length >= 2) {
+            const timeLine = lines.find((l) => /\d{2}-\d{2}|\d{2}:\d{2}|昨天|分钟前/.test(l)) || '';
+            const nonTime = lines.filter((l) => l !== timeLine);
+            if (nonTime.length >= 2) {
+              items.push({
+                authorName: nonTime[0].slice(0, 32),
+                content: nonTime[1].slice(0, 200),
+                timeLabel: timeLine,
+              });
+            }
+          }
+          if (items.length >= 18) break;
+        }
+        return items;
+      })
+      .catch(() => []);
+
+    for (const m of dmItems) {
+      results.push({
+        kind: 'message',
+        authorName: m.authorName,
+        content: m.content,
+        timeLabel: m.timeLabel,
+        isUnread: true,
+      });
+    }
+  } finally {
+    await page.unroute('**/*').catch(() => {});
+  }
+
+  return results;
+}
+
+/** 在账号独立空间内回复指定评论或私信 */
+export async function replyDouyinInteraction(
+  page: Page,
+  item: InteractionRecord,
+  replyText: string
+): Promise<string> {
+  const targetUrl = item.kind === 'comment' ? DOUYIN_CREATOR_COMMENTS : DOUYIN_CREATOR_CHAT;
+  await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 25000 });
+  await page.waitForTimeout(2200);
+
+  if (page.url().includes('login')) {
+    throw new Error('当前账号独立空间未登录，无法自动回复');
+  }
+
+  if (item.kind === 'comment') {
+    const row = page.getByText(item.content.slice(0, 14), { exact: false }).first();
+    if ((await row.count()) > 0) {
+      await row.scrollIntoViewIfNeeded().catch(() => {});
+    }
+    const replyBtn = page.getByText(/^回复$/).first();
+    if ((await replyBtn.count()) > 0) {
+      await replyBtn.click().catch(() => {});
+      await page.waitForTimeout(600);
+    }
+    const input = page.locator('textarea, input[placeholder*="回复"], [contenteditable="true"]').first();
+    if ((await input.count()) === 0) {
+      throw new Error('未在评论管理页找到回复输入框');
+    }
+    await input.click();
+    await page.keyboard.type(replyText, { delay: 18 });
+    const sendBtn = page.getByRole('button', { name: /^(发送|回复|发布)$/ }).first();
+    if ((await sendBtn.count()) > 0) {
+      await sendBtn.click();
+      await page.waitForTimeout(1500);
+    }
+    return '已在抖音创作者中心提交评论回复';
+  } else {
+    const contact = page.getByText(item.authorName.slice(0, 12), { exact: false }).first();
+    if ((await contact.count()) > 0) {
+      await contact.click().catch(() => {});
+      await page.waitForTimeout(1000);
+    }
+    const editor = page.locator('textarea, [contenteditable="true"]').last();
+    if ((await editor.count()) === 0) {
+      throw new Error('未在私信管理页找到消息输入框');
+    }
+    await editor.click();
+    await page.keyboard.type(replyText, { delay: 18 });
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(1500);
+    return '已在抖音创作者中心发送私信回复';
+  }
 }
 
 export async function executeDouyinPublish(

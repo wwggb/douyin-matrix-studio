@@ -2,6 +2,8 @@ import type {
   AccountRecord,
   CreateAccountInput,
   CreatePublishTaskInput,
+  InteractionKind,
+  InteractionRecord,
   McpAuditLog,
   OverviewSummary,
   PublishTaskRecord,
@@ -43,6 +45,8 @@ export const api = {
     request<{ ok: boolean }>(`/api/accounts/${id}/permanent`, { method: 'DELETE' }),
   openSpace: (id: string) =>
     request<{ account: AccountRecord }>(`/api/accounts/${id}/space/open`, { method: 'POST' }),
+  openDouyinSite: (id: string) =>
+    request<{ account: AccountRecord }>(`/api/accounts/${id}/space/open-douyin`, { method: 'POST' }),
   closeSpace: (id: string) =>
     request<{ account: AccountRecord }>(`/api/accounts/${id}/space/close`, { method: 'POST' }),
   startQrLogin: (id: string) =>
@@ -117,6 +121,28 @@ export const api = {
   deleteTask: (id: string) =>
     request<{ ok: boolean }>(`/api/tasks/${id}`, { method: 'DELETE' }),
   listMcpLogs: () => request<{ logs: McpAuditLog[] }>('/api/mcp/logs'),
+  listInteractions: (params?: { accountId?: string; kind?: InteractionKind; unreadOnly?: boolean }) => {
+    const qs = new URLSearchParams();
+    if (params?.accountId) qs.set('accountId', params.accountId);
+    if (params?.kind) qs.set('kind', params.kind);
+    if (params?.unreadOnly) qs.set('unreadOnly', 'true');
+    const q = qs.toString();
+    return request<{ interactions: InteractionRecord[] }>(
+      q ? `/api/interactions?${q}` : '/api/interactions'
+    );
+  },
+  syncInteractions: (accountId?: string) =>
+    request<{ ok: boolean; message: string }>('/api/interactions/sync', {
+      method: 'POST',
+      body: JSON.stringify({ accountId }),
+    }),
+  markInteractionRead: (id: string) =>
+    request<{ interaction: InteractionRecord }>(`/api/interactions/${id}/read`, { method: 'POST' }),
+  replyInteraction: (id: string, replyText: string) =>
+    request<{ ok: boolean; summary: string }>(`/api/interactions/${id}/reply`, {
+      method: 'POST',
+      body: JSON.stringify({ replyText, headless: true }),
+    }),
   getMcpConfig: () =>
     request<{
       httpUrl: string;

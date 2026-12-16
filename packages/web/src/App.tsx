@@ -6,6 +6,7 @@ import {
   Layers,
   LayoutGrid,
   List,
+  MessageSquare,
   Moon,
   Plus,
   RefreshCw,
@@ -18,6 +19,7 @@ import type {
   AccountRecord,
   CreateAccountInput,
   CreatePublishTaskInput,
+  InteractionRecord,
   McpAuditLog,
   OverviewSummary,
   PublishTaskRecord,
@@ -28,6 +30,7 @@ import { AccountCard } from './components/AccountCard';
 import { AccountDetailSheet } from './components/AccountDetailSheet';
 import { AccountFormDialog } from './components/AccountFormDialog';
 import { AccountTrashView } from './components/AccountTrashView';
+import { InboxView } from './components/InboxView';
 import { McpConsoleView } from './components/McpConsoleView';
 import { OverviewKpis } from './components/OverviewKpis';
 import { PublishSheet } from './components/PublishSheet';
@@ -36,7 +39,7 @@ import { WorksScheduleView } from './components/WorksScheduleView';
 import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
 
-type NavTab = 'overview' | 'works' | 'mcp' | 'trash';
+type NavTab = 'overview' | 'inbox' | 'works' | 'mcp' | 'trash';
 type FilterTab = 'all' | 'connected' | 'pending' | 'starred';
 
 export default function App() {
@@ -52,6 +55,8 @@ export default function App() {
   const [summary, setSummary] = useState<OverviewSummary | null>(null);
   const [accounts, setAccounts] = useState<AccountRecord[]>([]);
   const [trashAccounts, setTrashAccounts] = useState<AccountRecord[]>([]);
+  const [interactions, setInteractions] = useState<InteractionRecord[]>([]);
+  const [inboxAccountFilter, setInboxAccountFilter] = useState<string>('');
   const [tasks, setTasks] = useState<PublishTaskRecord[]>([]);
   const [mcpLogs, setMcpLogs] = useState<McpAuditLog[]>([]);
   const [syncingAll, setSyncingAll] = useState(false);
@@ -65,17 +70,19 @@ export default function App() {
 
   const loadAll = useCallback(async () => {
     try {
-      const [ov, tr, tk, lg] = await Promise.all([
+      const [ov, tr, tk, lg, ix] = await Promise.all([
         api.getOverview(),
         api.listTrashAccounts(),
         api.listTasks(),
         api.listMcpLogs(),
+        api.listInteractions(),
       ]);
       setSummary(ov.summary);
       setAccounts(ov.accounts);
       setTrashAccounts(tr.accounts);
       setTasks(tk.tasks);
       setMcpLogs(lg.logs);
+      setInteractions(ix.interactions);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '加载数据失败');
     }
@@ -106,6 +113,8 @@ export default function App() {
         void api.listTasks().then((res) => setTasks(res.tasks));
       } else if (event.type === 'mcp.log') {
         void api.listMcpLogs().then((res) => setMcpLogs(res.logs));
+      } else if (event.type === 'interaction.updated') {
+        void api.listInteractions().then((res) => setInteractions(res.interactions));
       }
     });
   }, []);
@@ -169,6 +178,32 @@ export default function App() {
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '打开空间失败');
     }
+  }
+
+  async function handleOpenDouyinSite(account: AccountRecord) {
+    toast.info(`正在独立空间打开「${account.name}」抖音主页...`);
+    try {
+      await api.openDouyinSite(account.id);
+      toast.success(`已打开「${account.name}」抖音主页`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '打开抖音主页失败');
+    }
+  }
+
+  async function handleSyncInteractions(accountId?: string) {
+    const res = await api.syncInteractions(accountId);
+    toast.info(res.message);
+  }
+
+  async function handleMarkInteractionRead(id: string) {
+    await api.markInteractionRead(id);
+    await loadAll();
+  }
+
+  async function handleReplyInteraction(id: string, replyText: string) {
+    const res = await api.replyInteraction(id, replyText);
+    toast.success(res.summary);
+    await loadAll();
   }
 
   async function handleCloseSpace(account: AccountRecord) {
@@ -275,8 +310,14 @@ export default function App() {
     await loadAll();
   }
 
+  const totalUnreadInteractions = useMemo(
+    () => accounts.reduce((s, a) => s + (a.unreadComments || 0) + (a.unreadMessages || 0), 0),
+    [accounts]
+  );
+
   const navItems: Array<{ key: NavTab; label: string; icon: typeof Layers; badge?: number }> = [
     { key: 'overview', label: '矩阵工作台', icon: Layers, badge: accounts.length },
+    { key: 'inbox', label: '消息与评论', icon: MessageSquare, badge: totalUnreadInteractions || interactions.length },
     { key: 'works', label: '发布与排期', icon: CalendarClock, badge: tasks.length },
     { key: 'mcp', label: 'MCP 托管', icon: Bot, badge: mcpLogs.length },
     { key: 'trash', label: '回收站', icon: Trash2, badge: trashAccounts.length },
@@ -516,6 +557,11 @@ export default function App() {
                         onToggleStar={handleToggleStar}
                         onDelete={handleDeleteAccount}
                         onOpenSpace={handleOpenSpace}
+                        onOpenDouyinSite={handleOpenDouyinSite}
+                        onOpenInbox={(a) => {
+                          setInboxAccountFilter(a.id);
+                          setNavTab('inbox');
+                        }}
                         onCloseSpace={handleCloseSpace}
                         onQrLogin={(a) => setQrLoginTarget(a)}
                         onSync={handleSyncAccount}
@@ -526,6 +572,25 @@ export default function App() {
                     ))}
                   </AnimatePresence>
                 </div>
+              </motion.div>
+            )}
+
+            {navTab === 'inbox' && (
+              <motion.div
+                key="inbox"
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -8 }}
+                transition={{ duration: 0.2 }}
+              >
+                <InboxView
+                  accounts={accounts}
+                  interactions={interactions}
+                  initialAccountFilter={inboxAccountFilter}
+                  onSync={handleSyncInteractions}
+                  onMarkRead={handleMarkInteractionRead}
+                  onReply={handleReplyInteraction}
+                />
               </motion.div>
             )}
 

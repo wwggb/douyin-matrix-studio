@@ -1,13 +1,23 @@
 import type { AccountRecord, PublishTaskRecord } from '@douyin-matrix/shared';
 import {
   getAccountById,
+  getInteractionById,
   listAccounts,
+  markInteractionRead,
   updateAccount,
   updatePublishTask,
   upsertDailySnapshot,
+  upsertInteractions,
 } from '../db/repo.js';
 import { eventBus } from '../events/bus.js';
-import { DOUYIN_CREATOR_HOME, executeDouyinPublish, inspectCreatorSession } from './douyin-ops.js';
+import {
+  DOUYIN_CREATOR_HOME,
+  DOUYIN_MAIN_HOME,
+  executeDouyinPublish,
+  inspectCreatorSession,
+  replyDouyinInteraction,
+  scrapeCreatorInteractions,
+} from './douyin-ops.js';
 import { closeEgoAccountSpace, openEgoAccountSpace } from './ego-adapter.js';
 import { FingerprintBrowserAdapter } from './fingerprint-adapter.js';
 import { PlaywrightIsolatedAdapter } from './playwright-adapter.js';
@@ -59,13 +69,18 @@ export class AccountSpaceManager {
     eventBus.emitEvent('account.updated', { account }, account.id);
   }
 
-  /** 打开账号专属独立空间（有头模式，用于扫码登录或人工接管） */
-  async openInteractiveSpace(accountId: string): Promise<AccountRecord> {
+  /** 打开账号专属独立空间（有头模式，可指定初始地址如创作者中心或抖音主站） */
+  async openInteractiveSpace(accountId: string, initialUrl = DOUYIN_CREATOR_HOME): Promise<AccountRecord> {
     return this.withAccountLock(accountId, async () => {
       const account = getAccountById(accountId);
       if (!account) throw new Error(`账号不存在: ${accountId}`);
 
       if (this.openSessions.has(accountId)) {
+        const existing = this.openSessions.get(accountId)!;
+        if (initialUrl === DOUYIN_MAIN_HOME) {
+          const p = await existing.context.newPage();
+          await p.goto(DOUYIN_MAIN_HOME, { waitUntil: 'domcontentloaded', timeout: 25000 }).catch(() => {});
+        }
         return account;
       }
 
@@ -110,7 +125,7 @@ export class AccountSpaceManager {
         const adapter = this.getAdapter(account);
         const session = await adapter.open(account, {
           headless: false,
-          initialUrl: DOUYIN_CREATOR_HOME,
+          initialUrl,
         });
 
         this.openSessions.set(accountId, session);
@@ -224,12 +239,20 @@ export class AccountSpaceManager {
           dailyFollowerDelta: delta,
           dailyViews,
           worksCount,
+          unreadComments: scraped.unreadComments ?? account.unreadComments,
+          unreadMessages: scraped.unreadMessages ?? account.unreadMessages,
           lastSyncedAt: nowIso,
           statsDate,
           spaceVerifiedAt: formatShortTime(),
           spaceState: existingSession ? 'open' : 'closed',
           spaceMessage: scraped.message,
         })!;
+
+        if (scraped.previewInteractions && scraped.previewInteractions.length > 0) {
+          upsertInteractions(accountId, nextName, scraped.previewInteractions);
+          eventBus.emitEvent('interaction.updated', { accountId }, accountId);
+        }
+
         this.emitAccountUpdate(updated);
         return updated;
       } catch (err) {
@@ -257,6 +280,62 @@ export class AccountSpaceManager {
       syncedIds.push(acc.id);
     }
     return { total: accounts.length, syncedIds };
+  }
+
+  /** 深度拉取单个账号的评论管理与私信管理列表 */
+  async syncAccountInteractions(accountId: string): Promise<number> {
+    return this.withAccountLock(accountId, async () => {
+      const account = getAccountById(accountId);
+      if (!account) throw new Error(`账号不存在: ${accountId}`);
+      if (account.browserConfig.engine === 'ego') return 0;
+
+      let ephemeralSession: BrowserSessionHandle | null = null;
+      try {
+        const existingSession = this.openSessions.get(accountId);
+        const session =
+          existingSession ??
+          (ephemeralSession = await this.getAdapter(account).open(account, {
+            headless: true,
+          }));
+        const items = await scrapeCreatorInteractions(session.page);
+        const count = upsertInteractions(account.id, account.name, items);
+        eventBus.emitEvent('interaction.updated', { accountId, count }, accountId);
+        return count;
+      } finally {
+        if (ephemeralSession) {
+          await ephemeralSession.close();
+        }
+      }
+    });
+  }
+
+  /** 在账号独立空间内回复某条评论或私信 */
+  async replyToInteraction(interactionId: string, replyText: string, headless = true): Promise<string> {
+    const item = getInteractionById(interactionId);
+    if (!item) throw new Error(`互动消息不存在: ${interactionId}`);
+
+    return this.withAccountLock(item.accountId, async () => {
+      const account = getAccountById(item.accountId);
+      if (!account) throw new Error(`账号不存在: ${item.accountId}`);
+
+      let ephemeralSession: BrowserSessionHandle | null = null;
+      try {
+        const existingSession = this.openSessions.get(account.id);
+        const session =
+          existingSession ??
+          (ephemeralSession = await this.getAdapter(account).open(account, {
+            headless,
+          }));
+        const summary = await replyDouyinInteraction(session.page, item, replyText);
+        markInteractionRead(interactionId, replyText);
+        eventBus.emitEvent('interaction.updated', { interactionId, replied: true }, account.id);
+        return summary;
+      } finally {
+        if (ephemeralSession) {
+          await ephemeralSession.close();
+        }
+      }
+    });
   }
 
   /** 在账号独立空间内执行作品发布任务 */

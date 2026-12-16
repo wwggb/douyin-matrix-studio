@@ -3,12 +3,15 @@ import { motion, useMotionTemplate, useMotionValue } from 'motion/react';
 import {
   Bot,
   ChevronRight,
+  Compass,
   Copy,
   ExternalLink,
   Fingerprint,
   Globe,
   Link2,
   Loader2,
+  Mail,
+  MessageCircle,
   QrCode,
   RefreshCw,
   Send,
@@ -29,6 +32,8 @@ interface AccountCardProps {
   onToggleStar: (account: AccountRecord) => void;
   onDelete: (account: AccountRecord) => void;
   onOpenSpace: (account: AccountRecord) => void;
+  onOpenDouyinSite: (account: AccountRecord) => void;
+  onOpenInbox: (account: AccountRecord) => void;
   onCloseSpace: (account: AccountRecord) => void;
   onQrLogin: (account: AccountRecord) => void;
   onSync: (account: AccountRecord) => void;
@@ -104,6 +109,8 @@ export function AccountCard({
   onToggleStar,
   onDelete,
   onOpenSpace,
+  onOpenDouyinSite,
+  onOpenInbox,
   onCloseSpace,
   onQrLogin,
   onSync,
@@ -298,9 +305,9 @@ export function AccountCard({
           </div>
         </div>
 
-        {/* 隔离引擎 + 空间状态行 */}
+        {/* 隔离引擎 + 未读互动红点 + 空间状态行 */}
         {viewMode === 'grid' && (
-          <div className="flex items-center justify-between gap-2 text-[11px]">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
             <span className="inline-flex items-center gap-1.5 text-[var(--text-secondary)]">
               {account.browserConfig.engine === 'playwright' ? (
                 <Globe className={cn('h-3.5 w-3.5', engine.dot)} />
@@ -310,25 +317,49 @@ export function AccountCard({
               {engine.label}
             </span>
 
-            <Badge
-              variant={
-                isSpaceOpen
-                  ? 'success'
+            <div className="flex items-center gap-1.5">
+              {(account.unreadMessages > 0 || account.unreadComments > 0) && (
+                <button
+                  type="button"
+                  onClick={() => onOpenInbox(account)}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-rose-500/25 bg-rose-500/10 px-2 py-0.5 text-[10px] font-medium text-rose-500 hover:bg-rose-500/15 transition-colors cursor-pointer"
+                  title="查看未读私信与评论"
+                >
+                  {account.unreadMessages > 0 && (
+                    <span className="inline-flex items-center gap-0.5">
+                      <Mail className="h-2.5 w-2.5" />
+                      {account.unreadMessages}
+                    </span>
+                  )}
+                  {account.unreadComments > 0 && (
+                    <span className="inline-flex items-center gap-0.5">
+                      <MessageCircle className="h-2.5 w-2.5" />
+                      {account.unreadComments}
+                    </span>
+                  )}
+                </button>
+              )}
+
+              <Badge
+                variant={
+                  isSpaceOpen
+                    ? 'success'
+                    : isBusy
+                      ? 'warning'
+                      : account.mcpSessionToken
+                        ? 'default'
+                        : 'neutral'
+                }
+              >
+                {isSpaceOpen
+                  ? '空间已开启'
                   : isBusy
-                    ? 'warning'
+                    ? '空间执行中'
                     : account.mcpSessionToken
-                      ? 'default'
-                      : 'neutral'
-              }
-            >
-              {isSpaceOpen
-                ? '空间已开启'
-                : isBusy
-                  ? '空间执行中'
-                  : account.mcpSessionToken
-                    ? 'MCP 已绑定'
-                    : '空间已待机'}
-            </Badge>
+                      ? 'MCP 已绑定'
+                      : '空间已待机'}
+              </Badge>
+            </div>
           </div>
         )}
 
@@ -376,6 +407,18 @@ export function AccountCard({
                 className={cn('h-3.5 w-3.5', account.spaceState === 'syncing' && 'animate-spin')}
               />
             </Button>
+
+            {account.status === 'connected' && account.browserConfig.engine === 'playwright' && (
+              <Button
+                size="xs"
+                variant="ghost"
+                disabled={isBusy}
+                onClick={() => onOpenDouyinSite(account)}
+                title="在独立空间打开抖音主页"
+              >
+                <Compass className="h-3.5 w-3.5" />
+              </Button>
+            )}
 
             {account.mcpSessionToken ? (
               <Button

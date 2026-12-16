@@ -8,6 +8,8 @@ import type {
   CreateAccountInput,
   CreatePublishTaskInput,
   DailyMetricPoint,
+  InteractionKind,
+  InteractionRecord,
   McpAuditLog,
   OverviewSummary,
   PublishTaskRecord,
@@ -41,6 +43,8 @@ function rowToAccount(row: Record<string, unknown>): AccountRecord {
     dailyFollowerDelta: Number(row.daily_follower_delta || 0),
     dailyViews: Number(row.daily_views || 0),
     worksCount: Number(row.works_count || 0),
+    unreadComments: Number(row.unread_comments || 0),
+    unreadMessages: Number(row.unread_messages || 0),
     lastSyncedAt: row.last_synced_at ? String(row.last_synced_at) : null,
     statsDate: row.stats_date ? String(row.stats_date) : null,
     mcpSessionToken: row.mcp_session_token ? String(row.mcp_session_token) : null,
@@ -171,6 +175,8 @@ export function updateAccount(
     dailyFollowerDelta: number;
     dailyViews: number;
     worksCount: number;
+    unreadComments: number;
+    unreadMessages: number;
     lastSyncedAt: string | null;
     statsDate: string | null;
     mcpSessionToken: string | null;
@@ -203,6 +209,8 @@ export function updateAccount(
     ['dailyFollowerDelta', 'daily_follower_delta', (v) => v],
     ['dailyViews', 'daily_views', (v) => v],
     ['worksCount', 'works_count', (v) => v],
+    ['unreadComments', 'unread_comments', (v) => v],
+    ['unreadMessages', 'unread_messages', (v) => v],
     ['lastSyncedAt', 'last_synced_at', (v) => v],
     ['statsDate', 'stats_date', (v) => v],
     ['mcpSessionToken', 'mcp_session_token', (v) => v],
@@ -558,4 +566,123 @@ export function listMcpAuditLogs(limit = 50): McpAuditLog[] {
     durationMs: r.duration_ms !== null && r.duration_ms !== undefined ? Number(r.duration_ms) : null,
     createdAt: String(r.created_at),
   }));
+}
+
+function rowToInteraction(row: Record<string, unknown>): InteractionRecord {
+  return {
+    id: String(row.id),
+    accountId: String(row.account_id),
+    accountName: String(row.account_name),
+    kind: row.kind as InteractionKind,
+    authorName: String(row.author_name),
+    authorAvatar: row.author_avatar ? String(row.author_avatar) : null,
+    content: String(row.content),
+    workTitle: row.work_title ? String(row.work_title) : null,
+    timeLabel: String(row.time_label || ''),
+    isUnread: Boolean(row.is_unread),
+    repliedText: row.replied_text ? String(row.replied_text) : null,
+    repliedAt: row.replied_at ? String(row.replied_at) : null,
+    createdAt: String(row.created_at),
+  };
+}
+
+export function upsertInteractions(
+  accountId: string,
+  accountName: string,
+  items: Array<{
+    kind: InteractionKind;
+    authorName: string;
+    authorAvatar?: string | null;
+    content: string;
+    workTitle?: string | null;
+    timeLabel?: string;
+    isUnread?: boolean;
+  }>
+): number {
+  const now = new Date().toISOString();
+  const stmt = db.prepare(`
+    INSERT INTO interactions (
+      id, account_id, account_name, kind, author_name, author_avatar,
+      content, work_title, time_label, is_unread, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      account_name = excluded.account_name,
+      author_avatar = COALESCE(excluded.author_avatar, interactions.author_avatar),
+      time_label = COALESCE(NULLIF(excluded.time_label, ''), interactions.time_label)
+  `);
+
+  let count = 0;
+  for (const item of items) {
+    if (!item.content.trim() && !item.authorName.trim()) continue;
+    const hash = crypto
+      .createHash('sha1')
+      .update(`${accountId}|${item.kind}|${item.authorName}|${item.content.slice(0, 80)}`)
+      .digest('hex')
+      .slice(0, 16);
+    const id = `int_${hash}`;
+    stmt.run(
+      id,
+      accountId,
+      accountName,
+      item.kind,
+      item.authorName.trim() || '抖音用户',
+      item.authorAvatar ?? null,
+      item.content.trim() || '(媒体消息)',
+      item.workTitle ?? null,
+      item.timeLabel || '',
+      item.isUnread === false ? 0 : 1,
+      now
+    );
+    count++;
+  }
+  return count;
+}
+
+export function listInteractions(opts?: {
+  accountId?: string;
+  kind?: InteractionKind;
+  unreadOnly?: boolean;
+}): InteractionRecord[] {
+  const clauses = ['a.deleted_at IS NULL'];
+  const params: Array<string | number> = [];
+  if (opts?.accountId) {
+    clauses.push('i.account_id = ?');
+    params.push(opts.accountId);
+  }
+  if (opts?.kind) {
+    clauses.push('i.kind = ?');
+    params.push(opts.kind);
+  }
+  if (opts?.unreadOnly) {
+    clauses.push('i.is_unread = 1');
+  }
+
+  const sql = `
+    SELECT i.* FROM interactions i
+    INNER JOIN accounts a ON a.id = i.account_id
+    WHERE ${clauses.join(' AND ')}
+    ORDER BY i.is_unread DESC, i.created_at DESC
+    LIMIT 150
+  `;
+  const rows = db.prepare(sql).all(...params) as Record<string, unknown>[];
+  return rows.map(rowToInteraction);
+}
+
+export function getInteractionById(id: string): InteractionRecord | null {
+  const row = db.prepare('SELECT * FROM interactions WHERE id = ?').get(id) as
+    | Record<string, unknown>
+    | undefined;
+  return row ? rowToInteraction(row) : null;
+}
+
+export function markInteractionRead(id: string, repliedText?: string): InteractionRecord | null {
+  const now = new Date().toISOString();
+  if (repliedText !== undefined) {
+    db.prepare(
+      'UPDATE interactions SET is_unread = 0, replied_text = ?, replied_at = ? WHERE id = ?'
+    ).run(repliedText, now, id);
+  } else {
+    db.prepare('UPDATE interactions SET is_unread = 0 WHERE id = ?').run(id);
+  }
+  return getInteractionById(id);
 }
