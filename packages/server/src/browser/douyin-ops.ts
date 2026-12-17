@@ -396,41 +396,59 @@ export async function scrapeCreatorInteractions(page: Page): Promise<ScrapedInte
       .catch(() => {});
     await page.waitForTimeout(1000);
 
-    // 2. 自动打开「选择作品」遍历历史作品（最多切 5 个历史作品，每步加 2.5s 短超时防卡住）
+    // 2. 自动打开「选择作品」抽屉遍历历史有评论的作品（精准匹配 .creator-unified-work-main）
     const pickBtn = page.getByRole('button', { name: /选择作品/ }).first();
     if ((await pickBtn.count()) > 0 && (await pickBtn.isVisible().catch(() => false))) {
-      for (let idx = 1; idx <= 5; idx++) {
-        const opened = await pickBtn.click({ timeout: 2500 }).then(() => true).catch(() => false);
+      for (let idx = 1; idx <= 6; idx++) {
+        const opened = await pickBtn.click({ timeout: 3000 }).then(() => true).catch(() => false);
         if (!opened) break;
-        await page.waitForTimeout(700);
 
-        const workItems = page.locator(
-          '[class*="modal"] [class*="item"], [class*="drawer"] [class*="item"], [role="dialog"] [class*="video"], [role="dialog"] [class*="work"], [class*="select-work"] [class*="item"]'
-        );
-        const total = await workItems.count();
+        const workCards = page.locator('.creator-unified-work-main');
+        const loaded = await workCards
+          .first()
+          .waitFor({ state: 'visible', timeout: 7000 })
+          .then(() => true)
+          .catch(() => false);
+        if (!loaded) {
+          await page.keyboard.press('Escape').catch(() => {});
+          break;
+        }
+
+        const total = await workCards.count();
         if (total <= idx) {
           await page.keyboard.press('Escape').catch(() => {});
           break;
         }
 
-        const candidate = workItems.nth(idx);
-        const itemText = (await candidate.innerText({ timeout: 2000 }).catch(() => '')).trim();
-        if (/0\s*条?评论/.test(itemText)) {
+        const candidate = workCards.nth(idx);
+        const rawText = (await candidate.innerText({ timeout: 2500 }).catch(() => '')).trim();
+        const lines = rawText.split('\n').map((l) => l.trim()).filter(Boolean);
+        // 卡片最后一行数字即为该作品的评论数，为 0 则跳过
+        const lastLine = lines.at(-1) || '';
+        if (lastLine === '0') {
           await page.keyboard.press('Escape').catch(() => {});
           continue;
         }
 
-        if (itemText) {
-          const firstLine = itemText.split('\n').map((l) => l.trim()).find((l) => l.length > 2);
-          if (firstLine) currentWorkTitle = firstLine.slice(0, 60);
+        if (lines[0]) {
+          currentWorkTitle = lines[0].slice(0, 60);
         }
 
-        const clicked = await candidate.click({ timeout: 2500 }).then(() => true).catch(() => false);
+        const commentResPromise = page
+          .waitForResponse(
+            (r) => r.url().includes('comment/list') && (r.headers()['content-type'] || '').includes('json'),
+            { timeout: 6000 }
+          )
+          .catch(() => null);
+
+        await candidate.scrollIntoViewIfNeeded().catch(() => {});
+        const clicked = await candidate.click({ timeout: 3000 }).then(() => true).catch(() => false);
         if (!clicked) {
           await page.keyboard.press('Escape').catch(() => {});
           continue;
         }
-        await page.waitForTimeout(1400);
+        await commentResPromise;
+        await page.waitForTimeout(600);
       }
     }
   } finally {
