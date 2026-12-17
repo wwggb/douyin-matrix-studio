@@ -356,12 +356,8 @@ export function getOverviewSummary(): OverviewSummary {
       .sort()
       .at(-1) ?? null;
 
-  const dailyViews = statsDatesAligned
-    ? connected.reduce((sum, a) => sum + a.dailyViews, 0)
-    : null;
-  const dailyFollowerDelta = statsDatesAligned
-    ? connected.reduce((sum, a) => sum + a.dailyFollowerDelta, 0)
-    : null;
+  const dailyViews = connected.reduce((sum, a) => sum + a.dailyViews, 0);
+  const dailyFollowerDelta = connected.reduce((sum, a) => sum + a.dailyFollowerDelta, 0);
 
   const trendRows = db
     .prepare(`
