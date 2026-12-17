@@ -43,6 +43,7 @@ export function OverviewKpis({
     (sum, p) => sum + (metric === 'views' ? p.views : p.followerDelta),
     0
   );
+  const totalViewsInRange = chartData.reduce((sum, p) => sum + p.views, 0);
 
   const ribbonCards = [
     {
@@ -54,10 +55,10 @@ export function OverviewKpis({
       accent: 'text-emerald-500',
     },
     {
-      label: '近 24h 播放',
-      value: summary.dailyViews ?? totalInRange,
+      label: summary.dailyViews !== null ? '近 24h 播放' : range === '7d' ? '近 7 天播放' : '近 30 天播放',
+      value: summary.dailyViews ?? totalViewsInRange,
       compact: true,
-      badge: summary.statsDatesAligned ? summary.latestStatsDate || '已对齐' : '滚动累计',
+      badge: summary.statsDatesAligned ? summary.latestStatsDate || '已对齐' : '区间累计',
       sub: '来自各独立空间快照',
       icon: Eye,
       accent: 'text-sky-500',
