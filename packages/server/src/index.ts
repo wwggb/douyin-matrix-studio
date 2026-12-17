@@ -50,6 +50,7 @@ import { createDouyinMcpServer } from './mcp/server.js';
 import { syncFromUpstreamConsole } from './sync/upstream-19827.js';
 
 const PORT = Number(process.env.PORT || 3788);
+const HOST = process.env.HOST || '0.0.0.0';
 const app = new Hono();
 
 app.use('/api/*', cors());
@@ -611,8 +612,8 @@ const httpServer = http.createServer(async (req, res) => {
   return honoListener(req, res);
 });
 
-httpServer.listen(PORT, '127.0.0.1', () => {
+httpServer.listen(PORT, HOST, () => {
   ensureAllAccountsHaveMcpToken();
-  console.log(`[douyin-matrix-server] REST & SSE listening on http://127.0.0.1:${PORT}`);
-  console.log(`[douyin-matrix-server] MCP Streamable HTTP ready at http://127.0.0.1:${PORT}/mcp`);
+  console.log(`[douyin-matrix-server] REST & SSE listening on http://${HOST}:${PORT}`);
+  console.log(`[douyin-matrix-server] MCP Streamable HTTP ready at http://${HOST}:${PORT}/mcp`);
 });
