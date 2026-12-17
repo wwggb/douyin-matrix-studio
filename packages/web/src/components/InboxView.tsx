@@ -3,7 +3,6 @@ import { AnimatePresence, motion } from 'motion/react';
 import {
   Check,
   CheckCheck,
-  Mail,
   MessageCircle,
   RefreshCw,
   Reply,
@@ -23,7 +22,7 @@ interface InboxViewProps {
   onReply: (id: string, replyText: string) => Promise<void>;
 }
 
-type InboxFilter = 'all' | 'message' | 'comment' | 'unread';
+type CommentFilter = 'all' | 'unread' | 'replied';
 
 export function InboxView({
   accounts,
@@ -33,32 +32,35 @@ export function InboxView({
   onMarkRead,
   onReply,
 }: InboxViewProps) {
-  const [filter, setFilter] = useState<InboxFilter>('all');
+  const [filter, setFilter] = useState<CommentFilter>('all');
   const [accountFilter, setAccountFilter] = useState<string>(initialAccountFilter);
   const [syncing, setSyncing] = useState(false);
   const [replyingId, setReplyingId] = useState<string | null>(null);
   const [replyDraft, setReplyDraft] = useState('');
   const [sendingReply, setSendingReply] = useState(false);
 
-  const totalUnreadMessages = accounts.reduce((s, a) => s + (a.unreadMessages || 0), 0);
+  const commentsOnly = useMemo(
+    () => interactions.filter((i) => i.kind === 'comment'),
+    [interactions]
+  );
+
   const totalUnreadComments = accounts.reduce((s, a) => s + (a.unreadComments || 0), 0);
 
   const filtered = useMemo(() => {
-    return interactions.filter((item) => {
+    return commentsOnly.filter((item) => {
       if (accountFilter && item.accountId !== accountFilter) return false;
-      if (filter === 'message' && item.kind !== 'message') return false;
-      if (filter === 'comment' && item.kind !== 'comment') return false;
       if (filter === 'unread' && !item.isUnread) return false;
+      if (filter === 'replied' && !item.repliedText) return false;
       return true;
     });
-  }, [interactions, filter, accountFilter]);
+  }, [commentsOnly, filter, accountFilter]);
 
   async function handleSyncClick() {
     setSyncing(true);
     try {
       await onSync(accountFilter || undefined);
     } finally {
-      setTimeout(() => setSyncing(false), 1500);
+      setSyncing(false);
     }
   }
 
@@ -74,19 +76,17 @@ export function InboxView({
     }
   }
 
-  const tabs: Array<{ key: InboxFilter; label: string }> = [
-    { key: 'all', label: '全部互动' },
-    { key: 'message', label: `私信 (${totalUnreadMessages})` },
-    { key: 'comment', label: `评论 (${totalUnreadComments})` },
-    { key: 'unread', label: '仅看未读' },
+  const tabs: Array<{ key: CommentFilter; label: string }> = [
+    { key: 'all', label: `全部评论 (${commentsOnly.length})` },
+    { key: 'unread', label: `未读 (${commentsOnly.filter((c) => c.isUnread).length})` },
+    { key: 'replied', label: `已回复 (${commentsOnly.filter((c) => Boolean(c.repliedText)).length})` },
   ];
 
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
-          <h2 className="text-lg font-semibold text-[var(--text-primary)]">消息与评论收件箱</h2>
-          <Badge variant="danger">未读私信 {totalUnreadMessages}</Badge>
+          <h2 className="text-lg font-semibold text-[var(--text-primary)]">评论区监控</h2>
           <Badge variant="warning">未读评论 {totalUnreadComments}</Badge>
         </div>
 
@@ -106,7 +106,7 @@ export function InboxView({
 
           <Button size="sm" variant="secondary" disabled={syncing} onClick={() => void handleSyncClick()}>
             <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} />
-            {syncing ? '拉取中...' : '刷新消息与评论'}
+            {syncing ? '拉取中...' : '刷新评论'}
           </Button>
         </div>
       </div>
@@ -125,7 +125,7 @@ export function InboxView({
           >
             {filter === tab.key && (
               <motion.span
-                layoutId="inbox-filter-pill"
+                layoutId="comment-filter-pill"
                 transition={{ type: 'spring', stiffness: 450, damping: 32 }}
                 className="absolute inset-0 rounded-lg bg-[var(--text-primary)]"
               />
@@ -137,10 +137,10 @@ export function InboxView({
 
       {filtered.length === 0 ? (
         <div className="surface-card flex flex-col items-center justify-center rounded-2xl py-16 text-center">
-          <Mail className="h-10 w-10 text-[var(--text-muted)]" />
-          <p className="mt-3 text-sm font-medium text-[var(--text-primary)]">暂无互动消息</p>
+          <MessageCircle className="h-10 w-10 text-[var(--text-muted)]" />
+          <p className="mt-3 text-sm font-medium text-[var(--text-primary)]">暂无评论</p>
           <p className="mt-1 text-xs text-[var(--text-muted)]">
-            点击右上角「刷新消息与评论」拉取已登录账号的最新私信与评论
+            点击右上角「刷新评论」即可拉取已登录账号的最新作品评论
           </p>
         </div>
       ) : (
@@ -159,22 +159,17 @@ export function InboxView({
                   <div className="space-y-1 min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
                       {item.isUnread && (
-                        <span className="h-2 w-2 rounded-full bg-rose-500 shrink-0" />
+                        <span className="h-2 w-2 rounded-full bg-amber-500 shrink-0" />
                       )}
-                      <Badge variant={item.kind === 'message' ? 'danger' : 'warning'}>
-                        {item.kind === 'message' ? (
-                          <>
-                            <Mail className="h-3 w-3" />
-                            私信
-                          </>
-                        ) : (
-                          <>
-                            <MessageCircle className="h-3 w-3" />
-                            评论
-                          </>
-                        )}
-                      </Badge>
                       <Badge variant="default">{item.accountName}</Badge>
+                      {item.authorAvatar && (
+                        <img
+                          src={item.authorAvatar}
+                          alt={item.authorName}
+                          referrerPolicy="no-referrer"
+                          className="h-5 w-5 rounded-full object-cover"
+                        />
+                      )}
                       <span className="text-xs font-semibold text-[var(--text-primary)]">
                         {item.authorName}
                       </span>
@@ -188,6 +183,22 @@ export function InboxView({
                     <p className="text-sm text-[var(--text-primary)] leading-relaxed">
                       {item.content}
                     </p>
+
+                    {item.mediaUrl && (
+                      <a
+                        href={item.mediaUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-block pt-1"
+                      >
+                        <img
+                          src={item.mediaUrl}
+                          alt="评论图片"
+                          referrerPolicy="no-referrer"
+                          className="max-h-32 max-w-[200px] rounded-lg border border-[var(--border-subtle)] object-cover hover:opacity-90 transition-opacity"
+                        />
+                      </a>
+                    )}
 
                     {item.workTitle && (
                       <p className="text-[11px] text-[var(--text-muted)] truncate">

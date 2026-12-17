@@ -35,6 +35,15 @@ import { spaceManager } from './browser/manager.js';
 import { DOUYIN_MAIN_HOME } from './browser/douyin-ops.js';
 import { listEgoProfiles } from './browser/ego-adapter.js';
 import { cancelQrLogin, getQrLoginStatus, startQrLogin } from './browser/qr-login.js';
+import {
+  beginDouyinCliLogin,
+  completeDouyinCliLogin,
+  extractDouyinVideoText,
+  getDouyinCliStatus,
+  installDouyinCli,
+  logoutDouyinCli,
+  runDouyinCliCommand,
+} from './cli/douyin-cli.js';
 import { UPLOADS_DIR } from './db/client.js';
 import { eventBus } from './events/bus.js';
 import { createDouyinMcpServer } from './mcp/server.js';
@@ -199,6 +208,7 @@ function resetAutoSyncTimer() {
       );
       for (const acc of targets) {
         await spaceManager.syncAccount(acc.id).catch(() => {});
+        await spaceManager.syncAccountInteractions(acc.id).catch(() => {});
       }
     } finally {
       autoSyncRunning = false;
@@ -313,10 +323,10 @@ app.post('/api/tasks', async (c) => {
   if (!parsed.success) {
     return c.json({ error: parsed.error.issues[0]?.message || '发布参数校验失败' }, 400);
   }
-  const executeNow = Boolean(body.executeNow);
+  const executeNow = body.executeNow !== undefined ? Boolean(body.executeNow) : true;
   const task = createPublishTask(parsed.data);
   eventBus.emitEvent('task.updated', { task }, task.accountId);
-  if (executeNow && !task.scheduleTime) {
+  if (executeNow) {
     void spaceManager.executePublishTask(task);
   }
   return c.json({ task }, 201);
@@ -371,6 +381,76 @@ app.get('/api/mcp/logs', (c) => {
   return c.json({ logs: listMcpAuditLogs(80) });
 });
 
+// 抖音官方 douyin-open-cli 按账号隔离自动安装、网页端扫码授权与爆款逐字稿提取
+app.get('/api/cli/status', async (c) => {
+  const accountId = c.req.query('accountId') || undefined;
+  const status = await getDouyinCliStatus(accountId);
+  return c.json({ status });
+});
+
+app.post('/api/cli/install', async (c) => {
+  const body = await c.req.json().catch(() => ({}));
+  try {
+    const res = await installDouyinCli();
+    const status = await getDouyinCliStatus(body.accountId || undefined, true);
+    return c.json({ ok: true, ...res, status });
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : String(err) }, 500);
+  }
+});
+
+app.post('/api/cli/login/begin', async (c) => {
+  const body = await c.req.json().catch(() => ({}));
+  try {
+    const result = await beginDouyinCliLogin(body.accountId || undefined, Boolean(body.force));
+    return c.json({ result });
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : String(err) }, 500);
+  }
+});
+
+app.post('/api/cli/login/complete', async (c) => {
+  const body = await c.req.json().catch(() => ({}));
+  try {
+    const result = await completeDouyinCliLogin(body.accountId || undefined);
+    return c.json({ result });
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : String(err) }, 500);
+  }
+});
+
+app.post('/api/cli/logout', async (c) => {
+  const body = await c.req.json().catch(() => ({}));
+  await logoutDouyinCli(body.accountId || undefined);
+  const status = await getDouyinCliStatus(body.accountId || undefined, true);
+  return c.json({ ok: true, status });
+});
+
+app.post('/api/cli/video/text', async (c) => {
+  const body = await c.req.json().catch(() => ({}));
+  const videoInput = String(body.videoInput || '').trim();
+  if (!videoInput) return c.json({ error: '请粘贴抖音视频分享链接或视频 ID' }, 400);
+  try {
+    const result = await extractDouyinVideoText(videoInput, body.accountId || undefined);
+    if (!result.ok) {
+      return c.json({ error: result.errorMessage || '提取失败', itemId: result.itemId }, 400);
+    }
+    return c.json({ result });
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : String(err) }, 500);
+  }
+});
+
+app.get('/api/cli/video/list', async (c) => {
+  const accountId = c.req.query('accountId') || undefined;
+  try {
+    const result = await runDouyinCliCommand(['video', 'list', '--count', '20', '--output', 'json'], accountId);
+    return c.json({ result });
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : String(err) }, 500);
+  }
+});
+
 app.get('/api/interactions', (c) => {
   const accountId = c.req.query('accountId') || undefined;
   const kind = c.req.query('kind') as 'comment' | 'message' | undefined;
@@ -381,19 +461,29 @@ app.get('/api/interactions', (c) => {
 app.post('/api/interactions/sync', async (c) => {
   const body = await c.req.json().catch(() => ({}));
   const targetId = body.accountId as string | undefined;
-  if (targetId) {
-    void spaceManager.syncAccountInteractions(targetId);
-    return c.json({ ok: true, message: '已开始拉取该账号的评论与私信' });
-  }
-  const connected = listAccounts().filter(
-    (a) => a.status === 'connected' && a.browserConfig.engine === 'playwright'
-  );
-  void (async () => {
-    for (const acc of connected) {
-      await spaceManager.syncAccountInteractions(acc.id).catch(() => {});
+  try {
+    if (targetId) {
+      const count = await spaceManager.syncAccountInteractions(targetId);
+      return c.json({ ok: true, syncedCount: count, message: `已同步 ${count} 条最新评论` });
     }
-  })();
-  return c.json({ ok: true, message: `已开始后台同步 ${connected.length} 个账号的评论与私信` });
+    const connected = listAccounts().filter(
+      (a) => a.status === 'connected' && a.browserConfig.engine === 'playwright'
+    );
+    if (connected.length === 0) {
+      return c.json({ ok: true, syncedCount: 0, message: '暂无已登录的 Playwright 独立空间账号可同步' });
+    }
+    let total = 0;
+    for (const acc of connected) {
+      total += await spaceManager.syncAccountInteractions(acc.id).catch(() => 0);
+    }
+    return c.json({
+      ok: true,
+      syncedCount: total,
+      message: `已完成 ${connected.length} 个账号评论同步（共获取 ${total} 条）`,
+    });
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : '同步评论失败' }, 500);
+  }
 });
 
 app.post('/api/interactions/:id/read', (c) => {

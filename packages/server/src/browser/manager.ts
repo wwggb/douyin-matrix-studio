@@ -290,6 +290,7 @@ export class AccountSpaceManager {
       if (account.browserConfig.engine === 'ego') return 0;
 
       let ephemeralSession: BrowserSessionHandle | null = null;
+      let tempPage: import('playwright-core').Page | null = null;
       try {
         const existingSession = this.openSessions.get(accountId);
         const session =
@@ -297,11 +298,13 @@ export class AccountSpaceManager {
           (ephemeralSession = await this.getAdapter(account).open(account, {
             headless: true,
           }));
-        const items = await scrapeCreatorInteractions(session.page);
+        const targetPage = existingSession ? (tempPage = await existingSession.context.newPage()) : session.page;
+        const items = await scrapeCreatorInteractions(targetPage);
         const count = upsertInteractions(account.id, account.name, items);
         eventBus.emitEvent('interaction.updated', { accountId, count }, accountId);
         return count;
       } finally {
+        if (tempPage) await tempPage.close().catch(() => {});
         if (ephemeralSession) {
           await ephemeralSession.close();
         }
@@ -319,6 +322,7 @@ export class AccountSpaceManager {
       if (!account) throw new Error(`账号不存在: ${item.accountId}`);
 
       let ephemeralSession: BrowserSessionHandle | null = null;
+      let tempPage: import('playwright-core').Page | null = null;
       try {
         const existingSession = this.openSessions.get(account.id);
         const session =
@@ -326,11 +330,13 @@ export class AccountSpaceManager {
           (ephemeralSession = await this.getAdapter(account).open(account, {
             headless,
           }));
-        const summary = await replyDouyinInteraction(session.page, item, replyText);
+        const targetPage = existingSession ? (tempPage = await existingSession.context.newPage()) : session.page;
+        const summary = await replyDouyinInteraction(targetPage, item, replyText);
         markInteractionRead(interactionId, replyText);
         eventBus.emitEvent('interaction.updated', { interactionId, replied: true }, account.id);
         return summary;
       } finally {
+        if (tempPage) await tempPage.close().catch(() => {});
         if (ephemeralSession) {
           await ephemeralSession.close();
         }

@@ -13,6 +13,14 @@ import {
   updatePublishTask,
 } from '../db/repo.js';
 import { spaceManager } from '../browser/manager.js';
+import {
+  beginDouyinCliLogin,
+  completeDouyinCliLogin,
+  extractDouyinVideoText,
+  getDouyinCliStatus,
+  installDouyinCli,
+  runDouyinCliCommand,
+} from '../cli/douyin-cli.js';
 import { eventBus } from '../events/bus.js';
 
 function resolveTargetAccount(accountId?: string, sessionToken?: string) {
@@ -185,10 +193,18 @@ export function createDouyinMcpServer(defaultSessionToken?: string): McpServer {
       tags: z.array(z.string()).default([]).describe('话题标签数组，如 ["家常菜", "美食教程"]'),
       mediaPaths: z.array(z.string()).default([]).describe('本机视频或图片绝对路径数组'),
       visibility: z.enum(['public', 'friends', 'private']).default('public'),
-      scheduleTime: z.string().optional().describe('可选定时发布时间 ISO 字符串'),
+      scheduleTime: z
+        .string()
+        .optional()
+        .describe(
+          '可选：抖音创作者中心原生定时发布时间（需在当前时间2小时后至14天内，如 "2026-12-17 18:30"），会在发布页勾选「定时发布」并直接提交给抖音官方定时'
+        ),
       dryRun: z.boolean().default(true).describe('是否存草稿模式（填完自动存草稿并关闭）'),
       headless: z.boolean().default(true).describe('是否后台静默执行（true 不弹窗口，false 前台显示窗口）'),
-      executeNow: z.boolean().default(false).describe('是否立即拉起浏览器执行，false 则仅加入队列'),
+      executeNow: z
+        .boolean()
+        .default(true)
+        .describe('是否立即拉起独立空间提交给抖音（含原生定时发布设置），默认 true'),
     },
     async (args) => {
       const acc = resolveTargetAccount(args.accountId, args.sessionToken || defaultSessionToken);
@@ -213,7 +229,7 @@ export function createDouyinMcpServer(defaultSessionToken?: string): McpServer {
             source: 'mcp',
           });
           eventBus.emitEvent('task.updated', { task }, acc.id);
-          if (args.executeNow && !args.scheduleTime) {
+          if (args.executeNow) {
             return spaceManager.executePublishTask(task);
           }
           return task;
@@ -361,6 +377,115 @@ export function createDouyinMcpServer(defaultSessionToken?: string): McpServer {
         async () => spaceManager.replyToInteraction(interactionId, replyText, headless)
       );
       return { content: [{ type: 'text', text: JSON.stringify({ ok: true, summary }) }] };
+    }
+  );
+
+  // --- 抖音官方 douyin-open-cli 按账号隔离自动安装、扫码授权与爆款逐字稿工具 ---
+  server.tool(
+    'cli_ensure_installed',
+    '检查本机是否安装抖音官方 douyin-open-cli；若未安装则自动下载安装并返回指定账号（或全局）授权状态',
+    {
+      accountId: z.string().optional(),
+      sessionToken: z.string().optional(),
+    },
+    async ({ accountId, sessionToken }) => {
+      const token = sessionToken || defaultSessionToken;
+      const resolvedId = token ? getAccountBySessionToken(token)?.id : accountId;
+      const result = await runWithAudit('cli_ensure_installed', resolvedId ?? null, null, resolvedId || 'global', null, async () => {
+        const inst = await installDouyinCli();
+        const status = await getDouyinCliStatus(resolvedId);
+        return { ...inst, status };
+      });
+      return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
+    }
+  );
+
+  server.tool(
+    'cli_auth_login_begin',
+    '为指定账号（或全局）发起抖音官方 CLI 非阻塞扫码登录（按账号隔离凭证，未安装自动安装）',
+    {
+      accountId: z.string().optional(),
+      sessionToken: z.string().optional(),
+      force: z.boolean().default(false).describe('是否强制重新授权'),
+    },
+    async ({ accountId, sessionToken, force }) => {
+      const token = sessionToken || defaultSessionToken;
+      const resolvedId = token ? getAccountBySessionToken(token)?.id : accountId;
+      const result = await runWithAudit('cli_auth_login_begin', resolvedId ?? null, null, `acc=${resolvedId || 'global'} force=${force}`, null, async () =>
+        beginDouyinCliLogin(resolvedId, force)
+      );
+      return {
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify(
+              {
+                accountId: result.accountId,
+                status: result.status,
+                newlyInstalled: result.newlyInstalled,
+                qrImagePath: result.qrImagePath,
+                verificationUrl: result.verificationUrl,
+                expiresAt: result.expiresAt,
+                message: result.message,
+              },
+              null,
+              2
+            ),
+          },
+        ],
+      };
+    }
+  );
+
+  server.tool(
+    'cli_auth_login_complete',
+    '核对指定账号（或全局）的抖音官方 CLI 扫码授权是否完成',
+    {
+      accountId: z.string().optional(),
+      sessionToken: z.string().optional(),
+    },
+    async ({ accountId, sessionToken }) => {
+      const token = sessionToken || defaultSessionToken;
+      const resolvedId = token ? getAccountBySessionToken(token)?.id : accountId;
+      const result = await runWithAudit('cli_auth_login_complete', resolvedId ?? null, null, resolvedId || 'global', null, async () =>
+        completeDouyinCliLogin(resolvedId)
+      );
+      return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
+    }
+  );
+
+  server.tool(
+    'cli_video_text',
+    '通过抖音官方 CLI 提取任意抖音爆款视频的完整口播逐字稿（支持分享短链 v.douyin.com 或数字视频 ID）',
+    {
+      videoInput: z.string().min(1).describe('抖音分享链接、分享文案或 19 位数字视频 ID'),
+      accountId: z.string().optional().describe('可选：使用指定账号的隔离 CLI 凭证，不传则用全局 CLI'),
+      sessionToken: z.string().optional(),
+    },
+    async ({ videoInput, accountId, sessionToken }) => {
+      const token = sessionToken || defaultSessionToken;
+      const resolvedId = token ? getAccountBySessionToken(token)?.id : accountId;
+      const result = await runWithAudit('cli_video_text', resolvedId ?? null, null, videoInput.slice(0, 48), null, async () =>
+        extractDouyinVideoText(videoInput, resolvedId)
+      );
+      return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
+    }
+  );
+
+  server.tool(
+    'cli_video_list',
+    '通过抖音官方 CLI 查询指定账号（或全局）已授权的作品列表',
+    {
+      accountId: z.string().optional(),
+      sessionToken: z.string().optional(),
+    },
+    async ({ accountId, sessionToken }) => {
+      const token = sessionToken || defaultSessionToken;
+      const resolvedId = token ? getAccountBySessionToken(token)?.id : accountId;
+      const result = await runWithAudit('cli_video_list', resolvedId ?? null, null, resolvedId || 'global', null, async () =>
+        runDouyinCliCommand(['video', 'list', '--count', '20', '--output', 'json'], resolvedId)
+      );
+      return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
     }
   );
 

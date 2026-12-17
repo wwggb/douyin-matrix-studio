@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
 import { motion } from 'motion/react';
-import { Bot, CheckCircle2, Copy, Terminal, XCircle } from 'lucide-react';
+import { Bot, CheckCircle2, Copy, LogOut, QrCode, Terminal, XCircle } from 'lucide-react';
 import { toast } from 'sonner';
 import type { McpAuditLog } from '@douyin-matrix/shared';
 import { api } from '@/lib/api';
 import { formatShortDateTime } from '@/lib/utils';
+import { CliLoginDialog } from './CliLoginDialog';
 import { Badge } from './ui/badge';
 import { Button } from './ui/button';
 
@@ -25,8 +26,38 @@ export function McpConsoleView({ logs }: McpConsoleViewProps) {
     }>;
   } | null>(null);
 
+  const [cliStatus, setCliStatus] = useState<{
+    installed: boolean;
+    version: string | null;
+    loggedIn: boolean;
+    expiresAt: string | null;
+  } | null>(() => {
+    try {
+      const saved = localStorage.getItem('dm-cli-status');
+      return saved ? JSON.parse(saved) : null;
+    } catch {
+      return null;
+    }
+  });
+  const [cliLoginOpen, setCliLoginOpen] = useState(false);
+
+  const refreshCliStatus = () => {
+    api
+      .getCliStatus()
+      .then((res) => {
+        setCliStatus(res.status);
+        try {
+          localStorage.setItem('dm-cli-status', JSON.stringify(res.status));
+        } catch {
+          // ignore
+        }
+      })
+      .catch(() => {});
+  };
+
   useEffect(() => {
     api.getMcpConfig().then(setConfig).catch(() => {});
+    refreshCliStatus();
   }, [logs.length]);
 
   const httpJson = JSON.stringify(
@@ -66,6 +97,72 @@ export function McpConsoleView({ logs }: McpConsoleViewProps) {
           MCP 托管控制台
         </h2>
       </div>
+
+      {/* 抖音官方 CLI 一键安装与扫码授权卡片 */}
+      <motion.div
+        initial={{ opacity: 0, y: 10 }}
+        animate={{ opacity: 1, y: 0 }}
+        className="surface-card flex flex-wrap items-center justify-between gap-4 rounded-2xl p-5"
+      >
+        <div className="space-y-1.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <Terminal className="h-4 w-4 text-emerald-500" />
+            <span className="text-sm font-semibold text-[var(--text-primary)]">
+              抖音官方 CLI（douyin-open-cli）
+            </span>
+            <Badge variant={cliStatus === null ? 'neutral' : cliStatus.installed ? 'success' : 'warning'}>
+              {cliStatus === null
+                ? '检测中...'
+                : cliStatus.installed
+                  ? `已安装 ${cliStatus.version || ''}`.trim()
+                  : '未安装（点击自动安装）'}
+            </Badge>
+            <Badge variant={cliStatus?.loggedIn ? 'success' : 'neutral'}>
+              {cliStatus === null ? '状态同步中' : cliStatus.loggedIn ? '已扫码授权' : '未授权'}
+            </Badge>
+          </div>
+          <p className="text-xs text-[var(--text-muted)]">
+            已内置到 MCP（<code>cli_ensure_installed</code>、<code>cli_auth_login_begin</code>、<code>cli_video_text</code>、<code>cli_video_list</code>），支持自动安装与提取视频逐字稿。
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <Button size="sm" variant="default" disabled={cliStatus === null} onClick={() => setCliLoginOpen(true)}>
+            <QrCode className="h-3.5 w-3.5" />
+            {cliStatus === null
+              ? '检测中...'
+              : cliStatus.installed
+                ? cliStatus.loggedIn
+                  ? '重新扫码授权'
+                  : 'CLI 扫码登录'
+                : '自动安装并扫码登录'}
+          </Button>
+          {cliStatus?.loggedIn && (
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={async () => {
+                await api.logoutCli();
+                toast.success('已退出官方 CLI 授权');
+                refreshCliStatus();
+              }}
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              退出
+            </Button>
+          )}
+        </div>
+      </motion.div>
+
+      <CliLoginDialog
+        open={cliLoginOpen}
+        installed={Boolean(cliStatus?.installed)}
+        onOpenChange={setCliLoginOpen}
+        onSuccess={() => {
+          toast.success('抖音官方 CLI 授权成功！');
+          refreshCliStatus();
+        }}
+      />
 
       {/* 连接配置卡片 */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">

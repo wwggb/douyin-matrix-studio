@@ -111,6 +111,7 @@ db.exec(`
     author_name TEXT NOT NULL,
     author_avatar TEXT,
     content TEXT NOT NULL,
+    media_url TEXT,
     work_title TEXT,
     time_label TEXT NOT NULL DEFAULT '',
     is_unread INTEGER NOT NULL DEFAULT 1,
@@ -349,6 +350,11 @@ try {
 }
 try {
   db.exec('ALTER TABLE accounts ADD COLUMN unread_messages INTEGER NOT NULL DEFAULT 0;');
+} catch {
+  // column already exists
+}
+try {
+  db.exec('ALTER TABLE interactions ADD COLUMN media_url TEXT;');
 } catch {
   // column already exists
 }

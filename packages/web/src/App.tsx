@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import {
   Bot,
   CalendarClock,
+  FileText,
   Layers,
   LayoutGrid,
   List,
@@ -30,24 +31,33 @@ import { AccountCard } from './components/AccountCard';
 import { AccountDetailSheet } from './components/AccountDetailSheet';
 import { AccountFormDialog } from './components/AccountFormDialog';
 import { AccountTrashView } from './components/AccountTrashView';
+import { CliLoginDialog } from './components/CliLoginDialog';
 import { InboxView } from './components/InboxView';
 import { McpConsoleView } from './components/McpConsoleView';
 import { OverviewKpis } from './components/OverviewKpis';
 import { PublishSheet } from './components/PublishSheet';
 import { QrLoginDialog } from './components/QrLoginDialog';
+import { TranscriptView } from './components/TranscriptView';
 import { WorksScheduleView } from './components/WorksScheduleView';
 import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
 
-type NavTab = 'overview' | 'inbox' | 'works' | 'mcp' | 'trash';
+type NavTab = 'overview' | 'inbox' | 'transcript' | 'works' | 'mcp' | 'trash';
 type FilterTab = 'all' | 'connected' | 'pending' | 'starred';
+
+const VALID_NAV_TABS: NavTab[] = ['overview', 'inbox', 'transcript', 'works', 'mcp', 'trash'];
+
+function readTabFromHash(): NavTab {
+  const raw = window.location.hash.replace(/^#\/?/, '') as NavTab;
+  return VALID_NAV_TABS.includes(raw) ? raw : 'overview';
+}
 
 export default function App() {
   const [dark, setDark] = useState<boolean>(() => {
     const saved = localStorage.getItem('dm-theme');
     return saved ? saved === 'dark' : true;
   });
-  const [navTab, setNavTab] = useState<NavTab>('overview');
+  const [navTab, setNavTab] = useState<NavTab>(readTabFromHash);
   const [filterTab, setFilterTab] = useState<FilterTab>('all');
   const [search, setSearch] = useState('');
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
@@ -67,6 +77,7 @@ export default function App() {
   const [inspectingAccount, setInspectingAccount] = useState<AccountRecord | null>(null);
   const [publishTarget, setPublishTarget] = useState<AccountRecord | null>(null);
   const [qrLoginTarget, setQrLoginTarget] = useState<AccountRecord | null>(null);
+  const [cliLoginAccount, setCliLoginAccount] = useState<AccountRecord | null>(null);
 
   const loadAll = useCallback(async () => {
     try {
@@ -97,6 +108,19 @@ export default function App() {
     document.documentElement.classList.toggle('dark', dark);
     localStorage.setItem('dm-theme', dark ? 'dark' : 'light');
   }, [dark]);
+
+  useEffect(() => {
+    const nextHash = `#${navTab}`;
+    if (window.location.hash !== nextHash) {
+      window.history.replaceState(null, '', nextHash);
+    }
+  }, [navTab]);
+
+  useEffect(() => {
+    const onHashChange = () => setNavTab(readTabFromHash());
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
 
   useEffect(() => {
     return subscribeRealtime((event) => {
@@ -191,8 +215,13 @@ export default function App() {
   }
 
   async function handleSyncInteractions(accountId?: string) {
-    const res = await api.syncInteractions(accountId);
-    toast.info(res.message);
+    try {
+      const res = await api.syncInteractions(accountId);
+      toast.success(res.message);
+      await loadAll();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '刷新评论失败');
+    }
   }
 
   async function handleMarkInteractionRead(id: string) {
@@ -201,9 +230,13 @@ export default function App() {
   }
 
   async function handleReplyInteraction(id: string, replyText: string) {
-    const res = await api.replyInteraction(id, replyText);
-    toast.success(res.summary);
-    await loadAll();
+    try {
+      const res = await api.replyInteraction(id, replyText);
+      toast.success(res.summary);
+      await loadAll();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '回复发送失败');
+    }
   }
 
   async function handleCloseSpace(account: AccountRecord) {
@@ -310,14 +343,20 @@ export default function App() {
     await loadAll();
   }
 
-  const totalUnreadInteractions = useMemo(
-    () => accounts.reduce((s, a) => s + (a.unreadComments || 0) + (a.unreadMessages || 0), 0),
+  const totalUnreadComments = useMemo(
+    () => accounts.reduce((s, a) => s + (a.unreadComments || 0), 0),
     [accounts]
   );
 
   const navItems: Array<{ key: NavTab; label: string; icon: typeof Layers; badge?: number }> = [
     { key: 'overview', label: '矩阵工作台', icon: Layers, badge: accounts.length },
-    { key: 'inbox', label: '消息与评论', icon: MessageSquare, badge: totalUnreadInteractions || interactions.length },
+    {
+      key: 'inbox',
+      label: '评论监控',
+      icon: MessageSquare,
+      badge: totalUnreadComments || interactions.filter((i) => i.kind === 'comment').length,
+    },
+    { key: 'transcript', label: '爆款逐字稿', icon: FileText },
     { key: 'works', label: '发布与排期', icon: CalendarClock, badge: tasks.length },
     { key: 'mcp', label: 'MCP 托管', icon: Bot, badge: mcpLogs.length },
     { key: 'trash', label: '回收站', icon: Trash2, badge: trashAccounts.length },
@@ -399,6 +438,7 @@ export default function App() {
                 onChange={(e) => void handleChangeAutoSync(Number(e.target.value))}
                 className="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-primary)] outline-none cursor-pointer"
               >
+                <option value={1}>每 1 分钟</option>
                 <option value={3}>每 3 分钟</option>
                 <option value={5}>每 5 分钟</option>
                 <option value={10}>每 10 分钟</option>
@@ -564,6 +604,7 @@ export default function App() {
                         }}
                         onCloseSpace={handleCloseSpace}
                         onQrLogin={(a) => setQrLoginTarget(a)}
+                        onCliLogin={(a) => setCliLoginAccount(a)}
                         onSync={handleSyncAccount}
                         onPublish={(a) => setPublishTarget(a)}
                         onCopySessionPrompt={handleCopySessionPrompt}
@@ -591,6 +632,18 @@ export default function App() {
                   onMarkRead={handleMarkInteractionRead}
                   onReply={handleReplyInteraction}
                 />
+              </motion.div>
+            )}
+
+            {navTab === 'transcript' && (
+              <motion.div
+                key="transcript"
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -8 }}
+                transition={{ duration: 0.2 }}
+              >
+                <TranscriptView accounts={accounts} />
               </motion.div>
             )}
 
@@ -691,6 +744,20 @@ export default function App() {
         onSuccess={() => {
           toast.success('扫码登录成功，已自动同步账号资料与数据！');
           void loadAll();
+        }}
+      />
+
+      {/* 按账号独立隔离的官方 CLI 扫码授权弹窗 */}
+      <CliLoginDialog
+        open={Boolean(cliLoginAccount)}
+        installed={true}
+        accountId={cliLoginAccount?.id}
+        accountName={cliLoginAccount?.name}
+        onOpenChange={(open) => {
+          if (!open) setCliLoginAccount(null);
+        }}
+        onSuccess={() => {
+          toast.success(`「${cliLoginAccount?.name || ''}」独立官方 CLI 授权成功！`);
         }}
       />
     </div>

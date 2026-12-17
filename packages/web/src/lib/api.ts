@@ -143,6 +143,53 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ replyText, headless: true }),
     }),
+  getCliStatus: (accountId?: string) =>
+    request<{
+      status: {
+        accountId: string;
+        installed: boolean;
+        binaryPath: string | null;
+        version: string | null;
+        loggedIn: boolean;
+        credentialStatus: string;
+        expiresAt: string | null;
+      };
+    }>(accountId ? `/api/cli/status?accountId=${encodeURIComponent(accountId)}` : '/api/cli/status'),
+  beginCliLogin: (accountId?: string, force = false) =>
+    request<{
+      result: {
+        accountId: string;
+        status: 'success' | 'pending' | 'failed';
+        newlyInstalled: boolean;
+        qrImageBase64: string | null;
+        qrImagePath: string | null;
+        verificationUrl: string | null;
+        expiresAt: string | null;
+        retryAfterSeconds: number;
+        message: string;
+      };
+    }>('/api/cli/login/begin', { method: 'POST', body: JSON.stringify({ accountId, force }) }),
+  completeCliLogin: (accountId?: string) =>
+    request<{ result: { status: 'success' | 'pending' | 'failed'; message: string } }>(
+      '/api/cli/login/complete',
+      { method: 'POST', body: JSON.stringify({ accountId }) }
+    ),
+  logoutCli: (accountId?: string) =>
+    request<{ ok: boolean }>('/api/cli/logout', {
+      method: 'POST',
+      body: JSON.stringify({ accountId }),
+    }),
+  extractVideoText: (videoInput: string, accountId?: string) =>
+    request<{
+      result: {
+        itemId: string;
+        text: string;
+        ok: boolean;
+      };
+    }>('/api/cli/video/text', {
+      method: 'POST',
+      body: JSON.stringify({ videoInput, accountId }),
+    }),
   getMcpConfig: () =>
     request<{
       httpUrl: string;

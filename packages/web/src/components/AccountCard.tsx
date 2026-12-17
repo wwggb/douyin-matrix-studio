@@ -16,6 +16,7 @@ import {
   RefreshCw,
   Send,
   Star,
+  Terminal,
   Trash2,
 } from 'lucide-react';
 import type { AccountRecord } from '@douyin-matrix/shared';
@@ -36,6 +37,7 @@ interface AccountCardProps {
   onOpenInbox: (account: AccountRecord) => void;
   onCloseSpace: (account: AccountRecord) => void;
   onQrLogin: (account: AccountRecord) => void;
+  onCliLogin: (account: AccountRecord) => void;
   onSync: (account: AccountRecord) => void;
   onPublish: (account: AccountRecord) => void;
   onCopySessionPrompt: (account: AccountRecord) => void;
@@ -113,6 +115,7 @@ export function AccountCard({
   onOpenInbox,
   onCloseSpace,
   onQrLogin,
+  onCliLogin,
   onSync,
   onPublish,
   onCopySessionPrompt,
@@ -318,25 +321,15 @@ export function AccountCard({
             </span>
 
             <div className="flex items-center gap-1.5">
-              {(account.unreadMessages > 0 || account.unreadComments > 0) && (
+              {account.unreadComments > 0 && (
                 <button
                   type="button"
                   onClick={() => onOpenInbox(account)}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-rose-500/25 bg-rose-500/10 px-2 py-0.5 text-[10px] font-medium text-rose-500 hover:bg-rose-500/15 transition-colors cursor-pointer"
-                  title="查看未读私信与评论"
+                  className="inline-flex items-center gap-1 rounded-md border border-amber-500/25 bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-600 dark:text-amber-400 hover:bg-amber-500/15 transition-colors cursor-pointer"
+                  title="查看未读评论"
                 >
-                  {account.unreadMessages > 0 && (
-                    <span className="inline-flex items-center gap-0.5">
-                      <Mail className="h-2.5 w-2.5" />
-                      {account.unreadMessages}
-                    </span>
-                  )}
-                  {account.unreadComments > 0 && (
-                    <span className="inline-flex items-center gap-0.5">
-                      <MessageCircle className="h-2.5 w-2.5" />
-                      {account.unreadComments}
-                    </span>
-                  )}
+                  <MessageCircle className="h-2.5 w-2.5" />
+                  {account.unreadComments}
                 </button>
               )}
 
@@ -419,6 +412,15 @@ export function AccountCard({
                 <Compass className="h-3.5 w-3.5" />
               </Button>
             )}
+
+            <Button
+              size="xs"
+              variant="ghost"
+              onClick={() => onCliLogin(account)}
+              title="为该账号独立扫码授权官方 CLI"
+            >
+              <Terminal className="h-3.5 w-3.5 text-sky-500" />
+            </Button>
 
             {account.mcpSessionToken ? (
               <Button

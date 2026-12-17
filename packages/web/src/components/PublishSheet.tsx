@@ -138,7 +138,7 @@ export function PublishSheet({ open, onOpenChange, account, onSubmit }: PublishS
         dryRun,
         headless,
         source: 'web',
-        executeNow: !scheduleTime && executeNow,
+        executeNow,
       });
       onOpenChange(false);
     } catch (err) {
@@ -334,13 +334,16 @@ export function PublishSheet({ open, onOpenChange, account, onSubmit }: PublishS
         </Field>
 
         <Field>
-          <FieldLabel htmlFor="pub-schedule">定时发布时间（留空则即时发布）</FieldLabel>
+          <FieldLabel htmlFor="pub-schedule">抖音原生定时发布（留空则立即发布）</FieldLabel>
           <Input
             id="pub-schedule"
             type="datetime-local"
             value={scheduleTime}
             onChange={(e) => setScheduleTime(e.target.value)}
           />
+          <FieldDescription>
+            支持 2 小时后及 14 天内，将直接勾选抖音发布页「定时发布」并提交给抖音官方定时。
+          </FieldDescription>
         </Field>
 
         <Field>
@@ -411,10 +414,10 @@ export function PublishSheet({ open, onOpenChange, account, onSubmit }: PublishS
             <Send className="h-3.5 w-3.5" />
             {submitting
               ? '提交中...'
-              : scheduleTime
-                ? '加入定时排期'
-                : dryRun
-                  ? '上传并存入草稿'
+              : dryRun
+                ? '上传并存入草稿'
+                : scheduleTime
+                  ? '提交抖音定时发布'
                   : '立即真实发布'}
           </Button>
         </div>

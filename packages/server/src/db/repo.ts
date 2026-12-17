@@ -424,7 +424,7 @@ export function createPublishTask(input: CreatePublishTaskInput): PublishTaskRec
 
   const id = `task_${crypto.randomBytes(5).toString('hex')}`;
   const now = new Date().toISOString();
-  const initialStatus: PublishTaskStatus = input.scheduleTime ? 'scheduled' : 'queued';
+  const initialStatus: PublishTaskStatus = 'queued';
 
   db.prepare(`
     INSERT INTO publish_tasks (
@@ -577,6 +577,7 @@ function rowToInteraction(row: Record<string, unknown>): InteractionRecord {
     authorName: String(row.author_name),
     authorAvatar: row.author_avatar ? String(row.author_avatar) : null,
     content: String(row.content),
+    mediaUrl: row.media_url ? String(row.media_url) : null,
     workTitle: row.work_title ? String(row.work_title) : null,
     timeLabel: String(row.time_label || ''),
     isUnread: Boolean(row.is_unread),
@@ -594,6 +595,7 @@ export function upsertInteractions(
     authorName: string;
     authorAvatar?: string | null;
     content: string;
+    mediaUrl?: string | null;
     workTitle?: string | null;
     timeLabel?: string;
     isUnread?: boolean;
@@ -603,11 +605,12 @@ export function upsertInteractions(
   const stmt = db.prepare(`
     INSERT INTO interactions (
       id, account_id, account_name, kind, author_name, author_avatar,
-      content, work_title, time_label, is_unread, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      content, media_url, work_title, time_label, is_unread, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       account_name = excluded.account_name,
       author_avatar = COALESCE(excluded.author_avatar, interactions.author_avatar),
+      media_url = COALESCE(excluded.media_url, interactions.media_url),
       time_label = COALESCE(NULLIF(excluded.time_label, ''), interactions.time_label)
   `);
 
@@ -628,6 +631,7 @@ export function upsertInteractions(
       item.authorName.trim() || '抖音用户',
       item.authorAvatar ?? null,
       item.content.trim() || '(媒体消息)',
+      item.mediaUrl ?? null,
       item.workTitle ?? null,
       item.timeLabel || '',
       item.isUnread === false ? 0 : 1,

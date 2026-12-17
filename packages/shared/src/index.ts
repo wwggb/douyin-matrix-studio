@@ -158,6 +158,7 @@ export interface InteractionRecord {
   authorName: string;
   authorAvatar: string | null;
   content: string;
+  mediaUrl?: string | null;
   workTitle: string | null;
   timeLabel: string;
   isUnread: boolean;

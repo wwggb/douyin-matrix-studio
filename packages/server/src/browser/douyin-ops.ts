@@ -16,6 +16,7 @@ export interface ScrapedInteractionItem {
   authorName: string;
   authorAvatar?: string | null;
   content: string;
+  mediaUrl?: string | null;
   workTitle?: string | null;
   timeLabel?: string;
   isUnread?: boolean;
@@ -186,71 +187,65 @@ export async function inspectCreatorSession(page: Page): Promise<ScrapedMetrics>
     };
   }
 
-  // 仅从「本人头部信息」与「数据中心 / 数据概览」区块解析指标，绝不误抓下方热门榜单
-  const overviewStart = bodyText.search(/数据中心|数据概览|核心数据|作品数据/);
+  // 精准定位正文里的「账号总览」数据区（避开左侧导航栏的「数据中心」）
+  const overviewStart = bodyText.search(/账号总览|统计周期：/);
   const overviewSection =
     overviewStart >= 0
-      ? bodyText.slice(overviewStart, overviewStart + 900).split(/互动管理|创作灵感|热点榜单|热门视频|创作学院|运营活动/)[0]
-      : bodyText.slice(0, 900);
+      ? bodyText.slice(overviewStart, overviewStart + 900).split(/收入变现|互动管理|活动管理/)[0]
+      : '';
 
-  // 解析右下角「互动管理」未读红点与最新预览
+  // 解析右下角「互动管理」未读评论红点与最新预览（仅监控评论区）
   const interactStart = bodyText.search(/互动管理/);
-  const interactSection = interactStart >= 0 ? bodyText.slice(interactStart, interactStart + 800) : '';
+  const interactSection =
+    interactStart >= 0
+      ? bodyText.slice(interactStart, interactStart + 700).split(/私信消息|活动管理|快捷导航/)[0]
+      : '';
   const unreadCommentsMatch = interactSection.match(/作品评论\s*\+?(\d+)/);
-  const unreadMessagesMatch = interactSection.match(/私信消息\s*\+?(\d+)/);
   const unreadComments = unreadCommentsMatch ? Number(unreadCommentsMatch[1]) : 0;
-  const unreadMessages = unreadMessagesMatch ? Number(unreadMessagesMatch[1]) : 0;
 
   const previewInteractions: ScrapedInteractionItem[] = [];
   if (interactSection) {
-    const commentBlock = interactSection.split(/私信消息/)[0] || '';
-    const commentLines = commentBlock
+    const commentLines = interactSection
       .split('\n')
       .map((l) => l.trim())
-      .filter((l) => l && !/^互动管理$|^作品评论$|^\+?\d+$|^评论管理$/.test(l));
+      .filter(
+        (l) =>
+          l &&
+          !/^互动管理$|^作品评论$|^\+?\d+$|^评论管理$|暂无评论|暂无新的评论/.test(l)
+      );
     if (commentLines.length >= 1) {
       const contentLine = commentLines[0];
       const sourceLine = commentLines.find((l) => l.startsWith('来源')) || '';
       const timeLine = commentLines.find((l) => /\d{2}-\d{2}\s+\d{2}:\d{2}/.test(l)) || '';
       previewInteractions.push({
         kind: 'comment',
-        authorName: sourceLine.replace(/^来源[:：\s]*/, '').slice(0, 28) || '作品评论',
+        authorName: sourceLine.replace(/^来源[:：\s]*/, '').slice(0, 32) || '作品评论',
         content: contentLine,
         timeLabel: timeLine,
         isUnread: unreadComments > 0,
       });
     }
-
-    const dmSplit = interactSection.split(/私信消息/);
-    if (dmSplit[1]) {
-      const dmLines = dmSplit[1]
-        .split('\n')
-        .map((l) => l.trim())
-        .filter((l) => l && !/^\+?\d+$|^私信管理$/.test(l));
-      if (dmLines.length >= 1) {
-        const contentLine = dmLines[0];
-        const authorLine = dmLines[1] && !/\d{2}-\d{2}/.test(dmLines[1]) ? dmLines[1] : '私信联系人';
-        const timeLine = dmLines.find((l) => /\d{2}-\d{2}\s+\d{2}:\d{2}/.test(l)) || '';
-        previewInteractions.push({
-          kind: 'message',
-          authorName: authorLine.slice(0, 28),
-          content: contentLine,
-          timeLabel: timeLine,
-          isUnread: unreadMessages > 0,
-        });
-      }
-    }
   }
 
   const matchIn = (text: string, labelPattern: string): number | undefined => {
-    const afterRe = new RegExp(`(?:${labelPattern})\\s*[\\n:：]?\\s*([0-9.,]+\\s*[万wW亿]?)`);
-    const beforeRe = new RegExp(`([0-9.,]+\\s*[万wW亿]?)\\s*\\n?\\s*(?:${labelPattern})`);
+    const afterRe = new RegExp(`(?:${labelPattern})\\s*[\\n:：]?\\s*(-?[0-9.,]+\\s*[万wW亿]?)`);
+    const beforeRe = new RegExp(`(-?[0-9.,]+\\s*[万wW亿]?)\\s*\\n?\\s*(?:${labelPattern})`);
     const m1 = text.match(afterRe);
     if (m1) return parseChineseNumber(m1[1]);
     const m2 = text.match(beforeRe);
     if (m2) return parseChineseNumber(m2[1]);
     return undefined;
   };
+
+  // 账号总览里的「播放量」紧跟在「近7日\n播放量\n播放量\n236」后面
+  const overviewViewsMatch = overviewSection.match(/播放量\s*\n\s*([0-9.,]+\s*[万wW亿]?)/);
+  const overviewViews = overviewViewsMatch
+    ? parseChineseNumber(overviewViewsMatch[1])
+    : matchIn(overviewSection, '作品播放|视频播放|播放量');
+  const overviewDeltaMatch = overviewSection.match(/净增粉丝\s*\n\s*(-?[0-9.,]+)/);
+  const overviewDelta = overviewDeltaMatch
+    ? parseChineseNumber(overviewDeltaMatch[1])
+    : matchIn(overviewSection, '净增粉丝|新增粉丝|涨粉');
 
   const headerSection = bodyText.slice(0, 800);
   const douyinIdMatch = headerSection.match(/抖音号[:：\s]*([A-Za-z0-9_.-]{3,30})/);
@@ -274,20 +269,26 @@ export async function inspectCreatorSession(page: Page): Promise<ScrapedMetrics>
     nickname: intercepted.nickname || domNickname,
     avatarUrl: intercepted.avatarUrl || domData.avatarImg || undefined,
     douyinId: intercepted.douyinId || douyinIdMatch?.[1],
-    followers: intercepted.followers ?? matchIn(headerSection, '粉丝数|粉丝指数|粉丝总量|粉丝'),
+    followers: intercepted.followers ?? matchIn(headerSection, '粉丝指数|粉丝数|粉丝总量|粉丝'),
     worksCount: intercepted.worksCount ?? matchIn(headerSection, '作品数|作品总量|作品'),
-    dailyViews: matchIn(overviewSection, '作品播放|视频播放|播放量'),
-    dailyFollowerDelta: matchIn(overviewSection, '净增粉丝|新增粉丝|涨粉'),
+    dailyViews: overviewViews,
+    dailyFollowerDelta: overviewDelta !== undefined ? Math.max(0, overviewDelta) : undefined,
     unreadComments,
-    unreadMessages,
+    unreadMessages: 0,
     previewInteractions,
-    message: '创作者中心登录态有效，已同步本人最新数据与互动红点。',
+    message: '创作者中心登录态有效，已同步本人最新数据与评论红点。',
   };
 }
 
-/** 抓取创作者中心「评论管理」与「私信管理」详细列表 */
+/** 抓取创作者中心「互动管理预览 + 评论管理 + 私信管理」详细列表 */
 export async function scrapeCreatorInteractions(page: Page): Promise<ScrapedInteractionItem[]> {
   const results: ScrapedInteractionItem[] = [];
+
+  // 0. 先抓首页「互动管理」确保最新未读评论与私信预览一定入库
+  const homeInfo = await inspectCreatorSession(page).catch(() => null);
+  if (homeInfo?.previewInteractions?.length) {
+    results.push(...homeInfo.previewInteractions);
+  }
 
   await page.route('**/*', (route) => {
     const type = route.request().resourceType();
@@ -295,94 +296,143 @@ export async function scrapeCreatorInteractions(page: Page): Promise<ScrapedInte
     return route.continue();
   });
 
-  try {
-    // 1. 抓取评论管理
-    await page.goto(DOUYIN_CREATOR_COMMENTS, { waitUntil: 'domcontentloaded', timeout: 25000 });
-    await page.waitForTimeout(2200);
-    const commentItems = await page
-      .evaluate(() => {
-        const items: Array<{ authorName: string; content: string; timeLabel: string; workTitle: string }> = [];
-        const rows = Array.from(
-          document.querySelectorAll('[class*="comment-item"], [class*="commentItem"], [class*="comment-card"], li')
-        );
-        for (const el of rows) {
-          const text = (el as HTMLElement).innerText?.trim() || '';
-          if (!text || text.length < 4 || text.length > 400) continue;
-          if (!text.includes('回复') && !/\d{2}-\d{2}|\d+分钟前|\d+小时前|刚刚|昨天/.test(text)) continue;
-          const lines = text
-            .split('\n')
-            .map((l) => l.trim())
-            .filter((l) => l && !/^(回复|删除|置顶|点赞|举报|\d+)$/.test(l));
-          if (lines.length >= 2) {
-            const timeLine = lines.find((l) => /\d{2}-\d{2}|分钟前|小时前|刚刚|昨天/.test(l)) || '';
-            const nonTime = lines.filter((l) => l !== timeLine);
-            items.push({
-              authorName: (nonTime[0] || '评论用户').slice(0, 32),
-              content: (nonTime[1] || nonTime[0] || '').slice(0, 220),
-              timeLabel: timeLine,
-              workTitle: (nonTime[2] || '').slice(0, 60),
-            });
-          }
-          if (items.length >= 18) break;
-        }
-        return items;
-      })
-      .catch(() => []);
+  // 拦截作品列表（记录视频标题）与评论列表 JSON 接口
+  const itemTitles = new Map<string, string>();
+  let currentWorkTitle: string | null = null;
 
-    for (const c of commentItems) {
-      results.push({
-        kind: 'comment',
-        authorName: c.authorName,
-        content: c.content,
-        workTitle: c.workTitle || null,
-        timeLabel: c.timeLabel,
-        isUnread: true,
-      });
+  const onCommentRes = async (res: import('playwright-core').Response) => {
+    try {
+      const u = res.url();
+      if (!(res.headers()['content-type'] || '').includes('json')) return;
+
+      if (u.includes('/creator/item/list')) {
+        const json = (await res.json().catch(() => null)) as {
+          item_info_list?: Array<{ item_id?: string; item_id_plain?: string; title?: string; description?: string }>;
+        } | null;
+        for (const it of json?.item_info_list || []) {
+          const title = (it.title || it.description || '').trim();
+          if (it.item_id && title) itemTitles.set(String(it.item_id), title);
+          if (it.item_id_plain && title) itemTitles.set(String(it.item_id_plain), title);
+          if (!currentWorkTitle && title) currentWorkTitle = title;
+        }
+        return;
+      }
+
+      if (!u.includes('comment')) return;
+      const json = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+      const list =
+        (json?.comment_info_list as Array<Record<string, unknown>>) ||
+        ((json?.data as Record<string, unknown>)?.comment_info_list as Array<Record<string, unknown>>) ||
+        (json?.comments as Array<Record<string, unknown>>) ||
+        [];
+      const pushCommentObj = (c: Record<string, unknown>) => {
+        const text = String(c.text || c.content || '').trim();
+        const user = (c.user_info || c.user || {}) as Record<string, unknown>;
+        const author = String(user.screen_name || user.nickname || '抖音用户');
+        const avatarLarger = user.avatar_larger as { url_list?: string[] } | undefined;
+        const avatarThumb = user.avatar_thumb as { url_list?: string[] } | undefined;
+        const authorAvatar =
+          avatarThumb?.url_list?.[0] || avatarLarger?.url_list?.[0] || null;
+
+        const sticker = c.sticker as
+          | { static_url?: { url_list?: string[] }; animate_url?: { url_list?: string[] } }
+          | undefined;
+        const imageList = c.image_list as
+          | Array<{ medium_url?: { url_list?: string[] }; origin_url?: { url_list?: string[] } }>
+          | undefined;
+        const mediaUrl =
+          sticker?.static_url?.url_list?.[0] ||
+          sticker?.animate_url?.url_list?.[0] ||
+          imageList?.[0]?.medium_url?.url_list?.[0] ||
+          imageList?.[0]?.origin_url?.url_list?.[0] ||
+          null;
+
+        const awemeId = c.aweme_id ? String(c.aweme_id) : '';
+        const workTitle = (awemeId && itemTitles.get(awemeId)) || currentWorkTitle;
+
+        if (text || mediaUrl) {
+          results.push({
+            kind: 'comment',
+            authorName: author,
+            authorAvatar,
+            content: text || '[图片评论]',
+            mediaUrl,
+            workTitle,
+            timeLabel: c.create_time
+              ? new Date(Number(c.create_time) * 1000).toLocaleString('zh-CN', {
+                  month: '2-digit',
+                  day: '2-digit',
+                  hour: '2-digit',
+                  minute: '2-digit',
+                })
+              : '',
+            isUnread: true,
+          });
+        }
+      };
+
+      for (const c of list.slice(0, 20)) {
+        pushCommentObj(c);
+        const replies = c.reply_comment as Array<Record<string, unknown>> | undefined;
+        if (Array.isArray(replies)) {
+          for (const r of replies.slice(0, 5)) {
+            pushCommentObj(r);
+          }
+        }
+      }
+    } catch {
+      // ignore
     }
+  };
 
-    // 2. 抓取私信管理
-    await page.goto(DOUYIN_CREATOR_CHAT, { waitUntil: 'domcontentloaded', timeout: 25000 });
-    await page.waitForTimeout(2200);
-    const dmItems = await page
-      .evaluate(() => {
-        const items: Array<{ authorName: string; content: string; timeLabel: string }> = [];
-        const rows = Array.from(
-          document.querySelectorAll('[class*="chat-item"], [class*="session-item"], [class*="conversation"], [role="listitem"], li')
+  page.on('response', onCommentRes);
+  try {
+    // 1. 抓取评论管理页默认第 1 个作品的评论
+    await page.goto(DOUYIN_CREATOR_COMMENTS, { waitUntil: 'domcontentloaded', timeout: 25000 });
+    await page
+      .getByText(/^回复$/)
+      .first()
+      .waitFor({ state: 'visible', timeout: 6000 })
+      .catch(() => {});
+    await page.waitForTimeout(1000);
+
+    // 2. 自动打开「选择作品」遍历历史作品（最多切 8 个历史作品），抓取全量历史评论
+    const pickBtn = page.getByRole('button', { name: /选择作品/ }).first();
+    if ((await pickBtn.count()) > 0 && (await pickBtn.isVisible().catch(() => false))) {
+      for (let idx = 1; idx <= 8; idx++) {
+        await pickBtn.click().catch(() => {});
+        await page.waitForTimeout(900);
+
+        // 查找弹窗/抽屉里的作品列表项
+        const workItems = page.locator(
+          '[class*="modal"] [class*="item"], [class*="drawer"] [class*="item"], [role="dialog"] [class*="video"], [role="dialog"] [class*="work"], [class*="select-work"] [class*="item"]'
         );
-        for (const el of rows) {
-          const text = (el as HTMLElement).innerText?.trim() || '';
-          if (!text || text.length < 3 || text.length > 300) continue;
-          const lines = text
-            .split('\n')
-            .map((l) => l.trim())
-            .filter((l) => l && !/^\d+$/.test(l));
-          if (lines.length >= 2) {
-            const timeLine = lines.find((l) => /\d{2}-\d{2}|\d{2}:\d{2}|昨天|分钟前/.test(l)) || '';
-            const nonTime = lines.filter((l) => l !== timeLine);
-            if (nonTime.length >= 2) {
-              items.push({
-                authorName: nonTime[0].slice(0, 32),
-                content: nonTime[1].slice(0, 200),
-                timeLabel: timeLine,
-              });
-            }
-          }
-          if (items.length >= 18) break;
+        const total = await workItems.count();
+        if (total <= idx) {
+          // 关闭弹层并结束遍历
+          await page.keyboard.press('Escape').catch(() => {});
+          break;
         }
-        return items;
-      })
-      .catch(() => []);
 
-    for (const m of dmItems) {
-      results.push({
-        kind: 'message',
-        authorName: m.authorName,
-        content: m.content,
-        timeLabel: m.timeLabel,
-        isUnread: true,
-      });
+        const candidate = workItems.nth(idx);
+        const itemText = (await candidate.innerText().catch(() => '')).trim();
+        // 跳过明确标注 0 评论的作品以加快速度
+        if (/0\s*条?评论/.test(itemText)) {
+          await page.keyboard.press('Escape').catch(() => {});
+          continue;
+        }
+
+        if (itemText) {
+          const firstLine = itemText.split('\n').map((l) => l.trim()).find((l) => l.length > 2);
+          if (firstLine) currentWorkTitle = firstLine.slice(0, 60);
+        }
+
+        await candidate.click().catch(() => {});
+        await page.waitForTimeout(1800);
+      }
     }
   } finally {
+    page.off('response', onCommentRes);
     await page.unroute('**/*').catch(() => {});
   }
 
@@ -404,27 +454,75 @@ export async function replyDouyinInteraction(
   }
 
   if (item.kind === 'comment') {
-    const row = page.getByText(item.content.slice(0, 14), { exact: false }).first();
-    if ((await row.count()) > 0) {
-      await row.scrollIntoViewIfNeeded().catch(() => {});
-    }
+    // 等待评论列表渲染出「回复」按钮（最多 8 秒）
     const replyBtn = page.getByText(/^回复$/).first();
-    if ((await replyBtn.count()) > 0) {
-      await replyBtn.click().catch(() => {});
-      await page.waitForTimeout(600);
+    await replyBtn.waitFor({ state: 'visible', timeout: 8000 });
+    await replyBtn.click();
+    await page.waitForTimeout(600);
+
+    // 精准定位点开「回复」后出现的 contenteditable 回复框
+    let targetInput = page.locator('[contenteditable="true"][placeholder*="回复"]').last();
+    if ((await targetInput.count()) === 0) {
+      targetInput = page.locator('[contenteditable="true"]').last();
     }
-    const input = page.locator('textarea, input[placeholder*="回复"], [contenteditable="true"]').first();
-    if ((await input.count()) === 0) {
+    if ((await targetInput.count()) === 0) {
       throw new Error('未在评论管理页找到回复输入框');
     }
-    await input.click();
-    await page.keyboard.type(replyText, { delay: 18 });
-    const sendBtn = page.getByRole('button', { name: /^(发送|回复|发布)$/ }).first();
-    if ((await sendBtn.count()) > 0) {
-      await sendBtn.click();
-      await page.waitForTimeout(1500);
+
+    await targetInput.scrollIntoViewIfNeeded().catch(() => {});
+    await targetInput.click();
+    await page.waitForTimeout(200);
+    // 使用 insertText 原生输入中文/Emoji，确保触发 React onInput 激活发送按钮
+    await page.keyboard.insertText(replyText);
+    await page.waitForTimeout(500);
+
+    // 仅匹配真正的「发送」按钮（绝不匹配左侧栏「作品发布」），等待其解除禁用态
+    const activeSendBtn = page
+      .locator('button:has-text("发送"):not([disabled]):not([class*="disabled"])')
+      .last();
+    await activeSendBtn.waitFor({ state: 'visible', timeout: 4000 }).catch(() => {});
+
+    if ((await activeSendBtn.count()) === 0) {
+      throw new Error('已输入回复内容，但抖音「发送」按钮未激活，请稍后重试');
     }
-    return '已在抖音创作者中心提交评论回复';
+
+    // 严格监听抖音评论写入 POST 接口（排除 comment/info、list 等只读接口）
+    const responsePromise = page
+      .waitForResponse(
+        (res) =>
+          res.request().method() === 'POST' &&
+          res.url().includes('douyin.com') &&
+          /(?:comment\/(?:publish|reply|create|write)|reply\/publish)/i.test(res.url()),
+        { timeout: 10000 }
+      )
+      .catch(() => null);
+
+    await activeSendBtn.click();
+    const apiRes = await responsePromise;
+    if (!apiRes) {
+      // 兜底检查页面是否真实渲染出刚发的回复文字
+      await page.waitForTimeout(2000);
+      const appeared = await page
+        .evaluate((txt) => document.body.innerText.includes(txt), replyText)
+        .catch(() => false);
+      if (!appeared) {
+        throw new Error('已点击发送，但未捕获到抖音评论写入接口响应且页面未出现回复内容（可能触发风控或需要前台验证）');
+      }
+      return '已在评论区确认回复内容出现';
+    }
+    const json = (await apiRes.json().catch(() => null)) as {
+      status_code?: number;
+      status_msg?: string;
+    } | null;
+    console.log('[douyin-reply]', apiRes.status(), apiRes.url().split('?')[0], json?.status_code, json?.status_msg);
+    if (!apiRes.ok() || (json && json.status_code !== undefined && json.status_code !== 0)) {
+      throw new Error(
+        `抖音拒绝了回复请求 (${apiRes.status()}): ${json?.status_msg || '请检查账号状态或滑块验证'}`
+      );
+    }
+
+    await page.waitForTimeout(800);
+    return '抖音接口已确认回复成功';
   } else {
     const contact = page.getByText(item.authorName.slice(0, 12), { exact: false }).first();
     if ((await contact.count()) > 0) {
@@ -441,6 +539,20 @@ export async function replyDouyinInteraction(
     await page.waitForTimeout(1500);
     return '已在抖音创作者中心发送私信回复';
   }
+}
+
+function formatDouyinScheduleTime(raw: string): string {
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) {
+    // 若本身就是 "YYYY-MM-DD HH:mm" 直接规整返回
+    return raw.replace('T', ' ').slice(0, 16);
+  }
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mi = String(d.getMinutes()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd} ${hh}:${mi}`;
 }
 
 export async function executeDouyinPublish(
@@ -507,8 +619,52 @@ export async function executeDouyinPublish(
   const descEditor = page.locator('.zone-container[contenteditable="true"], [contenteditable="true"], textarea').first();
   if (fullDesc && (await descEditor.count()) > 0) {
     await descEditor.click().catch(() => {});
-    await page.keyboard.type(fullDesc, { delay: 18 }).catch(() => {});
+    await page.keyboard.insertText(fullDesc).catch(async () => {
+      await page.keyboard.type(fullDesc, { delay: 18 }).catch(() => {});
+    });
     await page.waitForTimeout(800);
+  }
+
+  // 若设置了定时发布时间，直接在抖音发布页勾选「定时发布」并填入 YYYY-MM-DD HH:mm
+  let formattedSchedule: string | null = null;
+  if (task.scheduleTime) {
+    formattedSchedule = formatDouyinScheduleTime(task.scheduleTime);
+    onProgress(`正在抖音发布页设置原生定时发布：${formattedSchedule}...`);
+
+    const scheduleRadio = page
+      .locator('label:has-text("定时发布"), span:has-text("定时发布")')
+      .first();
+    if ((await scheduleRadio.count()) === 0) {
+      throw new Error('未在抖音发布页找到「定时发布」选项，请确认素材已上传完成。');
+    }
+    await scheduleRadio.scrollIntoViewIfNeeded().catch(() => {});
+    await scheduleRadio.click();
+    await page.waitForTimeout(600);
+
+    // 定位定时发布右侧的日期时间输入框（形如 2026-12-16 20:35）
+    const dateInput = page
+      .locator(
+        'input[placeholder*="日期"], input[placeholder*="时间"], input[value*="-"][value*=":"]'
+      )
+      .last();
+    await dateInput.waitFor({ state: 'visible', timeout: 5000 }).catch(() => {});
+    if ((await dateInput.count()) === 0) {
+      throw new Error('已勾选「定时发布」，但未找到日期时间输入框。');
+    }
+
+    await dateInput.click({ clickCount: 3 });
+    await page.keyboard.press('Meta+A').catch(() => {});
+    await page.keyboard.press('Control+A').catch(() => {});
+    await page.keyboard.press('Backspace').catch(() => {});
+    await dateInput.fill(formattedSchedule).catch(async () => {
+      await page.keyboard.insertText(formattedSchedule!);
+    });
+    await page.keyboard.press('Enter').catch(() => {});
+    await page.waitForTimeout(500);
+
+    // 点击「发布时间」文字收起可能遮挡按钮的日历弹层
+    await page.getByText('发布时间', { exact: false }).first().click().catch(() => {});
+    await page.waitForTimeout(400);
   }
 
   const screenshotName = `${task.id}_${Date.now()}.png`;
@@ -570,6 +726,8 @@ export async function executeDouyinPublish(
 
   return {
     screenshotPath,
-    summary: '已提交至抖音创作者中心真实发布流程。',
+    summary: formattedSchedule
+      ? `已提交至抖音官方定时发布（${formattedSchedule}），电脑关机也会准时发。`
+      : '已提交至抖音创作者中心真实发布流程。',
   };
 }
