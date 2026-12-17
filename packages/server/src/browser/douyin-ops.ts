@@ -396,27 +396,25 @@ export async function scrapeCreatorInteractions(page: Page): Promise<ScrapedInte
       .catch(() => {});
     await page.waitForTimeout(1000);
 
-    // 2. 自动打开「选择作品」遍历历史作品（最多切 8 个历史作品），抓取全量历史评论
+    // 2. 自动打开「选择作品」遍历历史作品（最多切 5 个历史作品，每步加 2.5s 短超时防卡住）
     const pickBtn = page.getByRole('button', { name: /选择作品/ }).first();
     if ((await pickBtn.count()) > 0 && (await pickBtn.isVisible().catch(() => false))) {
-      for (let idx = 1; idx <= 8; idx++) {
-        await pickBtn.click().catch(() => {});
-        await page.waitForTimeout(900);
+      for (let idx = 1; idx <= 5; idx++) {
+        const opened = await pickBtn.click({ timeout: 2500 }).then(() => true).catch(() => false);
+        if (!opened) break;
+        await page.waitForTimeout(700);
 
-        // 查找弹窗/抽屉里的作品列表项
         const workItems = page.locator(
           '[class*="modal"] [class*="item"], [class*="drawer"] [class*="item"], [role="dialog"] [class*="video"], [role="dialog"] [class*="work"], [class*="select-work"] [class*="item"]'
         );
         const total = await workItems.count();
         if (total <= idx) {
-          // 关闭弹层并结束遍历
           await page.keyboard.press('Escape').catch(() => {});
           break;
         }
 
         const candidate = workItems.nth(idx);
-        const itemText = (await candidate.innerText().catch(() => '')).trim();
-        // 跳过明确标注 0 评论的作品以加快速度
+        const itemText = (await candidate.innerText({ timeout: 2000 }).catch(() => '')).trim();
         if (/0\s*条?评论/.test(itemText)) {
           await page.keyboard.press('Escape').catch(() => {});
           continue;
@@ -427,8 +425,12 @@ export async function scrapeCreatorInteractions(page: Page): Promise<ScrapedInte
           if (firstLine) currentWorkTitle = firstLine.slice(0, 60);
         }
 
-        await candidate.click().catch(() => {});
-        await page.waitForTimeout(1800);
+        const clicked = await candidate.click({ timeout: 2500 }).then(() => true).catch(() => false);
+        if (!clicked) {
+          await page.keyboard.press('Escape').catch(() => {});
+          continue;
+        }
+        await page.waitForTimeout(1400);
       }
     }
   } finally {
